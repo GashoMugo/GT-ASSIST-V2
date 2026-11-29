@@ -29,6 +29,8 @@ export interface Message {
   tool_calls?: { id: string; type: string; function: { name: string; arguments: string } }[]; // For assistant tool requests
   sources?: SearchSource[]; // Attached search sources for UI
   media?: MediaItem[]; // Attached generated media for UI (e.g., Brand Studio tools)
+  /** UI-only failure notice: never sent to a provider (stripped by toProviderMessages). */
+  isError?: boolean;
 }
 
 export interface ChatSession {
@@ -171,6 +173,11 @@ export type AvailableModel = {
   name: string;
   shortName: string;
   supportsVision?: boolean;
+  /** Model capabilities (services/modelCaps.ts). Omitted Chutes fields default to tools:true. */
+  tools?: boolean;
+  audio?: boolean;
+  video?: boolean;
+  contextLength?: number;
   badge?: 'NEW';
   disabled?: boolean;
   type?: string; // for video models: 'i2v' | 't2v'

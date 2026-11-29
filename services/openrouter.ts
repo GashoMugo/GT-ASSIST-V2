@@ -15,6 +15,7 @@ import { AppSettings } from '../types';
 import { ChutesService } from './chutes';
 import { authHeaders } from './authToken';
 import { getOpenRouterKey } from './openrouterKey';
+import { registerModelCaps, registerOpenRouterModelIds } from './modelCaps';
 import type { ModelCallMode } from './modelCallLog';
 
 const PROXY_URL = '/api/openrouter';
@@ -28,6 +29,10 @@ export type OpenRouterModel = {
   stealth: boolean;
   promptPrice: string;
   completionPrice: string;
+  /** From /api/v1/models architecture.input_modalities (I2 vision badge + I5 caps). */
+  inputModalities?: string[];
+  supportedParameters?: string[];
+  contextLength?: number;
 };
 
 type ModelCallInfo = { mode: ModelCallMode; model: string; prompt: string };
@@ -50,6 +55,20 @@ export const fetchOpenRouterModels = async (userKey = ''): Promise<OpenRouterMod
   }
   const data = (await res.json()) as { models?: OpenRouterModel[] };
   const models = Array.isArray(data.models) ? data.models : [];
+  // Keep the capability table hot: the payload builder is synchronous and the
+  // allowlist is identical in both modes.
+  for (const model of models) {
+    const caps = {
+      vision: (model.inputModalities ?? []).includes('image'),
+      tools: (model.supportedParameters ?? []).includes('tools'),
+      audio: (model.inputModalities ?? []).includes('audio'),
+      video: (model.inputModalities ?? []).includes('video'),
+      contextLength: model.contextLength ?? 0,
+    };
+    registerModelCaps('openrouter-free', model.id, caps);
+    registerModelCaps('openrouter-byok', model.id, caps);
+  }
+  registerOpenRouterModelIds(models.map((m) => m.id));
   modelsCache.set(cacheKey, { at: Date.now(), models });
   return models;
 };
@@ -87,6 +106,8 @@ export const describeOpenRouterError = (error: unknown, hasUserKey = false): str
 
 export class OpenRouterService extends ChutesService {
   private readonly byoKey: string;
+  /** Caps are looked up per provider: OpenRouter modality data comes from /models. */
+  protected override readonly providerId = 'openrouter-free' as const;
 
   constructor(key = '') {
     // The platform key never exists on the client; the proxy owns it.
@@ -111,10 +132,16 @@ export class OpenRouterService extends ChutesService {
 export const getAppOpenRouterService = (settings: AppSettings): OpenRouterService =>
   new OpenRouterService(settings.provider === 'openrouter-byok' ? getOpenRouterKey() : '');
 
-/** Selected model, or the first model in the provider's list when none is set. */
-export const resolveOpenRouterModel = async (settings: AppSettings): Promise<string> => {
-  if (settings.openrouterModel) return settings.openrouterModel;
+/**
+ * Selected model, or the first allowlisted model when none is set (H5: a stale
+ * saved id — delisted or paid — also falls back, and the caller saves it).
+ */
+export const resolveOpenRouterModel = async (
+  settings: AppSettings
+): Promise<{ model: string; stale: boolean }> => {
   const models = await fetchOpenRouterModels(settings.provider === 'openrouter-byok' ? getOpenRouterKey() : '');
   if (models.length === 0) throw new Error('No OpenRouter models available');
-  return models[0].id;
+  const current = settings.openrouterModel;
+  if (current && models.some((m) => m.id === current)) return { model: current, stale: false };
+  return { model: models[0].id, stale: Boolean(current) };
 };

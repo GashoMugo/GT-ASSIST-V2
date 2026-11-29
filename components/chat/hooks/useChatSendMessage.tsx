@@ -5,6 +5,7 @@ import { KnowledgeBaseService } from '../../../services/knowledgeBase';
 import { chatCharge } from '../../../services/creditCosts';
 import { ChutesService } from '../../../services/chutes';
 import { getAppOpenRouterService, resolveOpenRouterModel, describeOpenRouterError } from '../../../services/openrouter';
+import { getModelCaps } from '../../../services/modelCaps';
 import { getOpenRouterKey } from '../../../services/openrouterKey';
 import { SupabaseService } from '../../../services/supabase';
 import { FileAttachment } from '../../../types';
@@ -13,6 +14,7 @@ type SubscriptionTier = 'free' | 'basic' | 'plus' | 'pro';
 
 export const useChatSendMessage = ({
   settings,
+  onUpdateSettings,
   sessionId,
   isAuthenticated,
   userId,
@@ -38,6 +40,7 @@ export const useChatSendMessage = ({
   setLoadingStatus,
 }: {
   settings: AppSettings;
+  onUpdateSettings?: (patch: Partial<AppSettings>) => void;
   sessionId: string;
   isAuthenticated: boolean;
   userId?: string | null;
@@ -90,11 +93,30 @@ export const useChatSendMessage = ({
       activeModel = chatMode === 'brand' ? brandChatModelId : settings.model;
     } else {
       try {
-        activeModel = await resolveOpenRouterModel(settings);
+        const resolved = await resolveOpenRouterModel(settings);
+        activeModel = resolved.model;
+        // H5: a saved id that left the allowlist is replaced and saved once.
+        if (resolved.stale) onUpdateSettings?.({ openrouterModel: activeModel });
       } catch {
         setMessages(prev => [...prev, { role: 'system', content: 'Error: no OpenRouter models available right now — try again in a moment.' }]);
         return;
       }
+    }
+
+    // I3: block at send time too — never charge for, or send, media the target
+    // model cannot read. The attach UI already warned.
+    const caps = getModelCaps(provider, activeModel);
+    const mediaKind = activeAttachment?.type;
+    const unsupportedMedia =
+      (mediaKind === 'image' && !caps.vision) ||
+      (mediaKind === 'audio' && !caps.audio) ||
+      (mediaKind === 'video' && !caps.video);
+    if (unsupportedMedia) {
+      const notice = mediaKind === 'image'
+        ? "This model can't see images — pick a model marked Vision."
+        : `This model can't take ${mediaKind} input — pick another model.`;
+      setMessages(prev => [...prev, { role: 'system', content: `Error: ${notice}`, isError: true }]);
+      return;
     }
     // Chutes and OpenRouter Free both run on GashoTech's keys and bill the
     // normal chat cost; a BYO OpenRouter key bills nothing (F3). "BYO" means a
@@ -171,15 +193,17 @@ export const useChatSendMessage = ({
       }
     }
 
+    // Hoisted so the abort/error branches address the exact bubble (H7 + Stop).
+    const assistantMsg: Message = {
+      role: 'assistant',
+      content: '',
+      thinking: undefined,
+      id: (Date.now() + 1).toString(),
+      timestamp: Date.now() + 1,
+      model: activeModel
+    };
+
     try {
-      let assistantMsg: Message = {
-        role: 'assistant',
-        content: '',
-        thinking: undefined,
-        id: (Date.now() + 1).toString(),
-        timestamp: Date.now() + 1,
-        model: activeModel
-      };
       setMessages(prev => [...prev, assistantMsg]);
 
       let fullResponse = '';
@@ -321,11 +345,12 @@ export const useChatSendMessage = ({
       }
     } catch (error: unknown) {
       if (error instanceof Error && error.name === 'AbortError') {
-        setMessages(prev => prev.map(msg => {
-          if (msg.role === 'assistant' && msg.id === (Date.now() + 1).toString()) {
-            return { ...msg, content: (msg.content as string) + ' [Stopped]' };
-          }
-          return msg;
+        // Stop keeps what already streamed; an empty bubble is removed.
+        setMessages(prev => prev.flatMap(msg => {
+          if (msg.id !== assistantMsg.id) return [msg];
+          return typeof msg.content === 'string' && msg.content.trim()
+            ? [{ ...msg, content: `${msg.content} [Stopped]` }]
+            : [];
         }));
       } else {
         const rawError = provider === 'chutes'
@@ -334,11 +359,14 @@ export const useChatSendMessage = ({
         // Any 401/403 from /api/* in the chat path is a session problem: the
         // raw text never reaches the user (F4).
         const errorText = /LLM Error: 40[13]/.test(rawError) ? 'Sign in to start chatting — it\'s free' : rawError;
+        // isError keeps the notice in the UI only — toProviderMessages drops it,
+        // and the empty assistant placeholder is removed so the next request is clean.
         const errorMsg: Message = {
           role: 'system',
           content: `Error: ${errorText}`,
+          isError: true,
         };
-        setMessages(prev => [...prev, errorMsg]);
+        setMessages(prev => [...prev.filter(m => m.id !== assistantMsg.id), errorMsg]);
         // Refund credits on error (not on user abort)
         if (charging && isAuthenticated && userId) {
           try {

@@ -170,7 +170,9 @@ type UpstreamModel = {
   id?: unknown;
   name?: unknown;
   pricing?: unknown;
-  architecture?: { output_modalities?: unknown };
+  architecture?: { output_modalities?: unknown; input_modalities?: unknown };
+  supported_parameters?: unknown;
+  context_length?: unknown;
 };
 
 type ModelInfo = {
@@ -181,6 +183,10 @@ type ModelInfo = {
   stealth: boolean;
   promptPrice: string;
   completionPrice: string;
+  /** What the model accepts (I1 gate + I2 picker badge). */
+  inputModalities: string[];
+  supportedParameters: string[];
+  contextLength: number;
 };
 
 const MODELS_TTL_MS = 30 * 60 * 1000;
@@ -237,6 +243,9 @@ const isAllowlisted = (m: UpstreamModel): boolean =>
   !PAID_VARIANT_SUFFIX.test(m.id) &&
   !paidModels.has(m.id);
 
+const stringList = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+
 const toModelInfo = (m: UpstreamModel): ModelInfo => {
   const id = String(m.id);
   return {
@@ -247,7 +256,73 @@ const toModelInfo = (m: UpstreamModel): ModelInfo => {
     stealth: !id.endsWith(':free') && !id.startsWith('openrouter/'),
     promptPrice: String((m.pricing as { prompt?: unknown } | undefined)?.prompt ?? '0'),
     completionPrice: String((m.pricing as { completion?: unknown } | undefined)?.completion ?? '0'),
+    inputModalities: stringList(m.architecture?.input_modalities),
+    supportedParameters: stringList(m.supported_parameters),
+    contextLength: typeof m.context_length === 'number' ? m.context_length : 0,
   };
+};
+
+// ---- Image input validation (I1) ----
+
+const MAX_IMAGES = 4;
+/** Total base64 payload, approx bytes. The platform body cap is ~4.5MB. */
+const MAX_IMAGE_BASE64 = 3_500_000;
+const DATA_IMAGE_PREFIX = /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+=*$/i;
+
+/** https only (no http/file/javascript), and never a private or internal host. */
+const isAllowedImageUrl = (url: string): boolean => {
+  if (url.startsWith('data:')) return DATA_IMAGE_PREFIX.test(url);
+  if (!/^https:\/\//i.test(url)) return false;
+  try {
+    const host = new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.internal') || host.endsWith('.local')) return false;
+    if (host === '::1' || host === '0.0.0.0') return false;
+    if (/^(127\.|10\.|0\.|169\.254\.|192\.168\.)/.test(host)) return false;
+    if (/^172\.(1[6-9]|2\d|3[01])\./.test(host)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Only `{type:"text"}` and `{type:"image_url"}` parts may reach a provider, images
+ * only when the model lists "image" in input_modalities (free vision models).
+ */
+const validateMessages = (messages: unknown, model: ModelInfo): Response | null => {
+  if (messages === undefined || messages === null) return null;
+  if (!Array.isArray(messages)) return json({ error: 'Invalid messages' }, 400);
+  const vision = model.inputModalities.includes('image');
+  let images = 0;
+  let base64Chars = 0;
+
+  for (const message of messages) {
+    if (!message || typeof message !== 'object') return json({ error: 'Invalid message' }, 400);
+    const content = (message as { content?: unknown }).content;
+    if (content === undefined || content === null || typeof content === 'string') continue;
+    if (!Array.isArray(content)) return json({ error: 'Invalid message content' }, 400);
+
+    for (const part of content) {
+      const type = (part as { type?: unknown })?.type;
+      if (type === 'text') {
+        if (typeof (part as { text?: unknown }).text !== 'string') return json({ error: 'Invalid text part' }, 400);
+        continue;
+      }
+      if (type !== 'image_url') return json({ error: 'Unsupported message part' }, 400);
+      const url = (part as { image_url?: { url?: unknown } }).image_url?.url;
+      if (typeof url !== 'string' || !isAllowedImageUrl(url)) {
+        return json({ error: 'Unsupported image URL — data:image or https only' }, 400);
+      }
+      images += 1;
+      if (url.startsWith('data:')) base64Chars += url.length;
+    }
+  }
+
+  if (images === 0) return null;
+  if (!vision) return json({ error: "This model can't read images — pick a model marked Vision" }, 400);
+  if (images > MAX_IMAGES) return json({ error: `Too many images (max ${MAX_IMAGES})` }, 400);
+  if (base64Chars > MAX_IMAGE_BASE64) return json({ error: 'Image too large' }, 413);
+  return null;
 };
 
 /** The one allowlist both modes share. Throws only when there is no list at all. */
@@ -341,17 +416,18 @@ export async function POST(request: Request): Promise<Response> {
 
   // Free/stealth allowlist in BOTH modes: a BYO key buys the user's own rate
   // limit, never a paid model (owner decision 2026-11-27).
-  let allowed: Set<string>;
+  let allowedModels: ModelInfo[];
   try {
-    allowed = new Set((await allowlistedModels()).map((m) => m.id));
+    allowedModels = await allowlistedModels();
   } catch {
     // No list at all -> fail closed.
     return json({ error: 'OpenRouter model list unavailable' }, 503);
   }
-  if (allowed.size === 0) {
+  if (allowedModels.length === 0) {
     return json({ error: 'OpenRouter model list unavailable' }, 503);
   }
-  if (PAID_VARIANT_SUFFIX.test(model) || !allowed.has(model)) {
+  const target = allowedModels.find((m) => m.id === model);
+  if (PAID_VARIANT_SUFFIX.test(model) || !target) {
     return json({ error: 'Model not available — free or stealth models only' }, 400);
   }
 
@@ -368,6 +444,9 @@ export async function POST(request: Request): Promise<Response> {
   } else {
     delete relayBody.max_tokens;
   }
+  // I1: only text + well-formed image parts, and images only for a vision model.
+  const invalid = validateMessages(relayBody.messages, target);
+  if (invalid) return invalid;
   // Hard upstream budget guard: OpenRouter refuses to route to anything that
   // costs money, whatever the model id says (D2d).
   relayBody.provider = { max_price: { prompt: 0, completion: 0, request: 0, image: 0 } };

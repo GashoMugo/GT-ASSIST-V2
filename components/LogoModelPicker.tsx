@@ -90,17 +90,28 @@ export const LogoModelPicker: React.FC<LogoModelPickerProps> = ({
     (typeof AVAILABLE_MODELS)[number]
   >;
 
-  type PickerModel = { id: string; shortName: string; badge?: string };
+  type PickerModel = { id: string; shortName: string; badge?: string; vision?: boolean };
   const hasKey = Boolean(getOpenRouterKey());
   // Both modes get the server's allowlist, so every row is Free or Stealth.
   const hasStealth = usesOpenRouter && (orModels ?? []).some((m) => m.stealth);
   const listModels: PickerModel[] = !isAuthenticated
     ? []
     : chatMode === 'brand'
-      ? brandModels
+      ? brandModels.map((m) => ({ id: m.id, shortName: m.shortName, vision: true }))
       : usesOpenRouter
-        ? (orModels ?? []).map((m) => ({ id: m.id, shortName: m.name || m.id, badge: m.stealth ? 'Stealth' : 'Free' }))
-        : AVAILABLE_MODELS;
+        ? (orModels ?? []).map((m) => ({
+          id: m.id,
+          shortName: m.name || m.id,
+          badge: m.stealth ? 'Stealth' : 'Free',
+          // I2: the badge the server will actually honour (input_modalities).
+          vision: (m.inputModalities ?? []).includes('image'),
+        }))
+        : AVAILABLE_MODELS.map((m) => ({
+          id: m.id,
+          shortName: m.shortName,
+          badge: m.badge,
+          vision: Boolean(m.supportsVision),
+        }));
 
   // F2: the dropdown is the provider switch — it edits the same saved setting
   // the Settings page does, so there is one source of truth.
@@ -261,6 +272,11 @@ export const LogoModelPicker: React.FC<LogoModelPickerProps> = ({
                             {m.badge}
                           </span>
                         )}
+                        {m.vision && (
+                          <span className="shrink-0 text-[9px] font-black uppercase tracking-widest px-1.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 border border-emerald-500/20">
+                            Vision
+                          </span>
+                        )}
                       </div>
                       <div className="text-[10px] text-slate-500 dark:text-slate-300 truncate">{m.id}</div>
                     </div>
@@ -360,6 +376,11 @@ export const LogoModelPicker: React.FC<LogoModelPickerProps> = ({
                             {m.badge}
                           </span>
                         )}
+                        {m.vision && (
+                          <span className="shrink-0 text-[9px] font-black uppercase tracking-widest px-1.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 border border-emerald-500/20">
+                            Vision
+                          </span>
+                        )}
                       </div>
                       <div className="hidden min-[420px]:block text-[10px] text-slate-500 dark:text-slate-300 truncate">{m.id}</div>
                     </div>
@@ -446,6 +467,11 @@ export const LogoModelPicker: React.FC<LogoModelPickerProps> = ({
                       {m.badge && (
                         <span className="shrink-0 text-[9px] font-black uppercase tracking-widest px-1.5 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/20">
                           {m.badge}
+                        </span>
+                      )}
+                      {m.vision && (
+                        <span className="shrink-0 text-[9px] font-black uppercase tracking-widest px-1.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 border border-emerald-500/20">
+                          Vision
                         </span>
                       )}
                     </div>

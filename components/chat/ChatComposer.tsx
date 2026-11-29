@@ -1,7 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Cpu, Database, FileText, Globe, Lock, Mic, Plus, Send, Square, X } from 'lucide-react';
 import * as Tooltip from '@radix-ui/react-tooltip';
-import { AppSettings, BRAND_STUDIO_MODEL_ID, DEFAULT_CHAT_PROVIDER, FileAttachment, getModelInfo } from '../../types';
+import { AppSettings, BRAND_STUDIO_MODEL_ID, DEFAULT_CHAT_PROVIDER, FileAttachment } from '../../types';
+import { getModelCaps, firstVisionModel } from '../../services/modelCaps';
+import { fetchOpenRouterModels } from '../../services/openrouter';
 import { Button } from '../UI';
 import { CreditAwareButton } from '../CreditAwareButton';
 import { getOpenRouterKey } from '../../services/openrouterKey';
@@ -13,6 +15,7 @@ type ChatMode = 'chat' | 'brand';
 
 type ChatComposerProps = {
   settings: AppSettings;
+  onUpdateSettings?: (patch: Partial<AppSettings>) => void;
   isAuthenticated: boolean;
   userId?: string | null;
   subscriptionTier: SubscriptionTier;
@@ -46,6 +49,7 @@ type ChatComposerProps = {
 
 export const ChatComposer: React.FC<ChatComposerProps> = ({
   settings,
+  onUpdateSettings,
   isAuthenticated,
   userId,
   subscriptionTier,
@@ -87,10 +91,23 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     : provider === 'chutes'
       ? settings.model
       : (settings.openrouterModel || 'openrouter_free');
+  // H2: gating uses the RESOLVED provider + model, not the Chutes setting.
+  const [caps, setCaps] = useState(() => getModelCaps(provider, modelToCharge));
+  useEffect(() => {
+    setCaps(getModelCaps(provider, modelToCharge));
+    if (provider === 'chutes' || !isAuthenticated) return;
+    // Load the OpenRouter list once so modality caps exist before the picker opens.
+    let cancelled = false;
+    fetchOpenRouterModels(provider === 'openrouter-byok' ? getOpenRouterKey() : '')
+      .then(() => { if (!cancelled) setCaps(getModelCaps(provider, modelToCharge)); })
+      .catch(() => { void 0; });
+    return () => { cancelled = true; };
+  }, [provider, modelToCharge, isAuthenticated]);
   const canUseCamera =
     typeof navigator !== 'undefined' &&
     !!navigator.mediaDevices?.getUserMedia &&
-    !!getModelInfo(modelToCharge)?.supportsVision;
+    caps.vision;
+  const imageBlocked = attachment?.type === 'image' && !caps.vision;
   const [isCameraOpen, setIsCameraOpen] = useState(false);
   const [showSignInHint, setShowSignInHint] = useState(false);
 
@@ -130,6 +147,24 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             <button onClick={onClearAttachment} className="p-1 hover:bg-red-50 dark:hover:bg-red-900/20 text-gray-400 hover:text-red-500 rounded-full transition-colors">
               <X className="w-4 h-4" />
             </button>
+          </div>
+        )}
+
+        {imageBlocked && (
+          <div role="status" className="flex items-center justify-between gap-3 px-3 py-2 rounded-2xl border border-amber-300/60 bg-amber-50/80 dark:bg-amber-900/20">
+            <span className="text-xs sm:text-sm font-medium text-amber-800 dark:text-amber-200">
+              This model can't see images — switch to a vision model to send it.
+            </span>
+            <Button
+              size="sm"
+              onClick={() => {
+                const target = firstVisionModel(provider);
+                if (!target) return;
+                onUpdateSettings?.(provider === 'chutes' ? { model: target } : { openrouterModel: target });
+              }}
+            >
+              Switch to a vision model
+            </Button>
           </div>
         )}
 

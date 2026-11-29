@@ -540,6 +540,7 @@ const App: React.FC = () => {
         <AppRoutes
           currentView={currentView}
           settings={settings}
+          onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
           currentSessionId={currentSessionId}
           updateSessionPreview={updateSessionPreview}
           setCurrentSessionId={setCurrentSessionId}
