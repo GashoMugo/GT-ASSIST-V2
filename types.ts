@@ -29,6 +29,8 @@ export interface Message {
   tool_calls?: { id: string; type: string; function: { name: string; arguments: string } }[]; // For assistant tool requests
   sources?: SearchSource[]; // Attached search sources for UI
   media?: MediaItem[]; // Attached generated media for UI (e.g., Brand Studio tools)
+  /** UI-only failure notice: never sent to a provider (stripped by toProviderMessages). */
+  isError?: boolean;
 }
 
 export interface ChatSession {
@@ -59,6 +61,15 @@ export interface FileAttachment {
   mimeType: string;
 }
 
+/** Chat provider dimension: Chutes, OpenRouter free, OpenRouter BYO key. */
+export type ChatProvider = 'chutes' | 'openrouter-free' | 'openrouter-byok';
+
+/**
+ * Owner decision 2026-11-27: OpenRouter Free is the default for every user,
+ * including one with no saved choice. Chutes stays selectable.
+ */
+export const DEFAULT_CHAT_PROVIDER: ChatProvider = 'openrouter-free';
+
 export interface AppSettings {
   apiKey: string;
   model: string;
@@ -73,6 +84,8 @@ export interface AppSettings {
   braveApiKey?: string;
   searchProvider: 'tavily' | 'brave';
   welcomeView?: 'chat' | 'media';
+  provider?: ChatProvider;
+  openrouterModel?: string;
 }
 
 export const BASE_SYSTEM_CONTEXT = `You are a helpful, direct, and truthful assistant.
@@ -160,6 +173,11 @@ export type AvailableModel = {
   name: string;
   shortName: string;
   supportsVision?: boolean;
+  /** Model capabilities (services/modelCaps.ts). Omitted Chutes fields default to tools:true. */
+  tools?: boolean;
+  audio?: boolean;
+  video?: boolean;
+  contextLength?: number;
   badge?: 'NEW';
   disabled?: boolean;
   type?: string; // for video models: 'i2v' | 't2v'
