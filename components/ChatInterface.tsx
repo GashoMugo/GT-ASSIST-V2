@@ -2,13 +2,13 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Send, Mic, Square, X, FileText, Globe, Check, Copy } from 'lucide-react';
 import { Button } from './UI';
-import { Message, ContentPart, AppSettings, FileAttachment, ChatSession, AVAILABLE_MODELS } from '../types';
+import { Message, ContentPart, AppSettings, FileAttachment, ChatSession, AVAILABLE_MODELS, BRAND_STUDIO_MODEL_ID, DEFAULT_CHAT_PROVIDER } from '../types';
+import { getModelCaps } from '../services/modelCaps';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { KnowledgeBaseService } from '../services/knowledgeBase';
 import { KnowledgeBaseModal } from './KnowledgeBaseModal';
 import { useAudioRecorder } from '../hooks/useAudioRecorder';
-import { CreditAwareButton } from './CreditAwareButton';
 import { useCredits } from '../context/CreditContext';
 import { useAuthContext } from '../context/AuthContext';
 import { useServices } from '../context/ServicesContext';
@@ -21,9 +21,11 @@ import { useChatSendMessage } from './chat/hooks/useChatSendMessage';
 import * as Tooltip from '@radix-ui/react-tooltip';
 import { EditMessageModal } from './EditMessageModal';
 import { BranchModelModal } from './BranchModelModal';
+import { downscaleImage, dataUrlMime } from '../services/imageDownscale';
 
 interface ChatInterfaceProps {
   settings: AppSettings;
+  onUpdateSettings?: (patch: Partial<AppSettings>) => void;
   sessionId: string;
   onSessionUpdate: (id: string, preview: string) => void;
   onSwitchSession: (id: string) => void;
@@ -72,7 +74,7 @@ const escapeHtml = (value: string) =>
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#039;');
 
-const ChatInterface: React.FC<ChatInterfaceProps> = ({ settings, sessionId, onSessionUpdate, onSwitchSession, onNewSession, isAuthenticated, onRequestAuth, userId }) => {
+const ChatInterface: React.FC<ChatInterfaceProps> = ({ settings, onUpdateSettings, sessionId, onSessionUpdate, onSwitchSession, onNewSession, isAuthenticated, onRequestAuth, userId }) => {
   const { subscriptionTier } = useCredits();
   const { getToken } = useAuthContext();
   const { supabaseService, chutesService } = useServices();
@@ -311,13 +313,17 @@ const ChatInterface: React.FC<ChatInterfaceProps> = ({ settings, sessionId, onSe
         alert(`File too large. Max ${file.type.startsWith('image/') ? '5MB' : '20MB'} for ${file.type.split('/')[0]} files.`);
         return;
       }
-      reader.onload = () => {
+      reader.onload = async () => {
         const attachmentType = file.type.startsWith('video/') ? 'video' : file.type.startsWith('audio/') ? 'audio' : 'image';
+        const raw = reader.result as string;
+        // I3: every image is downscaled once, on attach, so the stored history
+        // always fits the proxy body cap.
+        const data = attachmentType === 'image' ? await downscaleImage(raw) : raw;
         setAttachment({
           type: attachmentType,
           name: file.name,
-          data: reader.result as string,
-          mimeType: file.type
+          data,
+          mimeType: attachmentType === 'image' ? dataUrlMime(data, file.type) : file.type
         });
       };
       reader.readAsDataURL(file);
@@ -343,6 +349,7 @@ const ChatInterface: React.FC<ChatInterfaceProps> = ({ settings, sessionId, onSe
 
   const { handleSendMessage, handleStop } = useChatSendMessage({
     settings,
+    onUpdateSettings,
     sessionId,
     isAuthenticated,
     userId,
@@ -824,8 +831,26 @@ const ChatInterface: React.FC<ChatInterfaceProps> = ({ settings, sessionId, onSe
 
       <ChatLoadingIndicator isLoading={isLoading} loadingStatus={loadingStatus} onStop={handleStop} />
 
+      {/* I5: images from an earlier vision model are sent as text to this one. */}
+      {(() => {
+        const activeProvider = chatMode === 'brand' ? 'chutes' : (settings.provider ?? DEFAULT_CHAT_PROVIDER);
+        const activeModelId = chatMode === 'brand'
+          ? (settings.brandModel || BRAND_STUDIO_MODEL_ID)
+          : activeProvider === 'chutes' ? settings.model : (settings.openrouterModel || '');
+        const historyHasImages = messages.some(
+          (m) => Array.isArray(m.content) && m.content.some((p) => p.type === 'image_url')
+        );
+        if (!historyHasImages || getModelCaps(activeProvider, activeModelId).vision) return null;
+        return (
+          <p className="max-w-4xl w-full mx-auto px-3 pb-1 text-[11px] sm:text-xs text-slate-500 dark:text-slate-300">
+            This model can't see the images earlier in this chat — they'll be described as text.
+          </p>
+        );
+      })()}
+
       <ChatComposer
         settings={settings}
+        onUpdateSettings={onUpdateSettings}
         isAuthenticated={isAuthenticated}
         userId={userId}
         subscriptionTier={subscriptionTier}
@@ -844,7 +869,15 @@ const ChatInterface: React.FC<ChatInterfaceProps> = ({ settings, sessionId, onSe
         fileInputRef={fileInputRef}
         onFileSelect={handleFileSelect}
         attachment={attachment}
-        onSetAttachment={(next) => setAttachment(next)}
+        onSetAttachment={async (next) => {
+          if (next.type !== 'image') {
+            setAttachment(next);
+            return;
+          }
+          // Camera, paste and drop all land here: same downscale as the file picker.
+          const data = await downscaleImage(next.data);
+          setAttachment({ ...next, data, mimeType: dataUrlMime(data, next.mimeType) });
+        }}
         onClearAttachment={clearAttachment}
         inputValue={inputValue}
         setInputValue={setInputValue}

@@ -11,6 +11,7 @@ type ViewId = 'chat' | 'media' | 'pricing';
 type AppRoutesProps = {
   currentView: ViewId;
   settings: AppSettings;
+  onUpdateSettings: (patch: Partial<AppSettings>) => void;
   currentSessionId: string;
   updateSessionPreview: (id: string, preview: string) => void;
   setCurrentSessionId: (id: string) => void;
@@ -26,6 +27,7 @@ type AppRoutesProps = {
 export const AppRoutes: React.FC<AppRoutesProps> = ({
   currentView,
   settings,
+  onUpdateSettings,
   currentSessionId,
   updateSessionPreview,
   setCurrentSessionId,
@@ -50,6 +52,7 @@ export const AppRoutes: React.FC<AppRoutesProps> = ({
             <ChatInterface
               key={`${currentSessionId}-${settings.useSupabase ? 'cloud' : 'local'}`}
               settings={settings}
+              onUpdateSettings={onUpdateSettings}
               sessionId={currentSessionId}
               onSessionUpdate={updateSessionPreview}
               onSwitchSession={setCurrentSessionId}

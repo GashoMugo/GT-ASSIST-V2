@@ -1,5 +1,5 @@
 
-import { Message, TTSRequest, STTRequest, ImageGenRequest, VideoGenRequest, ImageEditRequest, MuseTalkLipSyncRequest, SearchSource, ImageAspectRatio } from '../types';
+import { Message, TTSRequest, STTRequest, ImageGenRequest, VideoGenRequest, ImageEditRequest, MuseTalkLipSyncRequest, SearchSource, ImageAspectRatio, ChatProvider } from '../types';
 import { SearchAgent } from './searchAgent';
 import { isLtx25Model, buildLtx25GenerationInput } from './chutesLtx25';
 import { fetchWithRetry } from './retryFetch';
@@ -7,6 +7,7 @@ import { authHeaders } from './authToken';
 import { logModelCall, type ModelCallMode } from './modelCallLog';
 import { getCachedChat, setCachedChat } from './queryCache';
 import { getAppUserContext } from './userContext';
+import { getModelCaps, toProviderMessages, trimToContext } from './modelCaps';
 
 const BASE_LLM_URL = 'https://llm.chutes.ai/v1/chat/completions';
 const BASE_TTS_URL = 'https://vonkaiser-audiodojo.chutes.ai/speak';
@@ -19,6 +20,36 @@ const PROXY_URL = '/api/chutes';
 
 /** Log/latency context for one provider call (spec §1). */
 type ModelCallInfo = { mode: ModelCallMode; model: string; prompt: string };
+
+/** Minimal shape of one SSE chunk we care about (both providers differ in extras). */
+type StreamChunk = {
+  error?: { message?: string } | string;
+  choices?: Array<{
+    delta?: {
+      content?: string;
+      reasoning_content?: string;
+      reasoning?: string;
+      tool_calls?: Array<{ index: number; id: string; type: string; function?: { name?: string; arguments?: string } }>;
+    };
+    finish_reason?: string;
+  }>;
+};
+
+/** Provider error text, trimmed to something a person can read. */
+function friendlyStreamError(error: unknown): string {
+  const message = typeof error === 'string' ? error : (error as { message?: string })?.message;
+  if (message && message.trim() && message.length <= 200) return message.trim();
+  return 'The model reported an error mid-response — try again.';
+}
+
+/** One friendly line per provider status: raw upstream bodies never reach the user. */
+function friendlyHttpError(status: number): string {
+  if (status === 401 || status === 403) return 'Your session or key was rejected — sign in again or check your key in Settings.';
+  if (status === 429) return 'Too many requests right now — wait a moment and try again.';
+  if (status === 413) return 'That request was too large — remove an attachment and try again.';
+  if (status >= 500) return 'The model provider is busy or unavailable — try again shortly.';
+  return `The model rejected this request (HTTP ${status}).`;
+}
 
 /** Best-effort model label from a provider URL when no modelId exists. */
 function modelFromUrl(url: string | undefined): string {
@@ -34,6 +65,8 @@ function modelFromUrl(url: string | undefined): string {
 
 export class ChutesService {
   private key: string;
+  /** Which capability table getModelCaps() reads. OpenRouterService overrides. */
+  protected readonly providerId: ChatProvider = 'chutes';
 
   constructor(key: string) {
     this.key = key;
@@ -52,7 +85,7 @@ export class ChutesService {
    * 429/503 retries (documented in database/migrations/model_call_log.sql).
    * Logging is fire-and-forget and can never break the actual call.
    */
-  private async loggedCall(call: ModelCallInfo, exec: () => Promise<Response>): Promise<Response> {
+  protected async loggedCall(call: ModelCallInfo, exec: () => Promise<Response>): Promise<Response> {
     const started = Date.now();
     try {
       const response = await exec();
@@ -74,7 +107,7 @@ export class ChutesService {
     }
   }
 
-  private async proxyFetch(targetUrl: string, body: unknown, call: ModelCallInfo, signal?: AbortSignal): Promise<Response> {
+  protected async proxyFetch(targetUrl: string, body: unknown, call: ModelCallInfo, signal?: AbortSignal): Promise<Response> {
     const headers = { 'Content-Type': 'application/json', ...(await authHeaders()) };
     return this.loggedCall(call, () =>
       this.fetchWithRetry(PROXY_URL, {
@@ -103,9 +136,16 @@ export class ChutesService {
   }
 
   // Helper for exponential backoff retry logic
-  private async fetchWithRetry(url: string, options: RequestInit, retries = 3, initialDelay = 1000): Promise<Response> {
+  protected async fetchWithRetry(url: string, options: RequestInit, retries = 3, initialDelay = 1000): Promise<Response> {
     try {
       const response = await fetch(url, options);
+
+      // X-Proxy-Error: 1 means our own /api proxy already answered (auth, rate
+      // limit, upstream 4xx). Retrying re-sends the identical request, so a
+      // free-tier 429 or a rejected key used to burn 3 retries for nothing.
+      if (response.headers.get('X-Proxy-Error') === '1') {
+        return response;
+      }
 
       // Retry on 429 (Too Many Requests) or 5xx (Server Errors)
       if (!response.ok && (response.status === 429 || response.status >= 500)) {
@@ -305,12 +345,16 @@ export class ChutesService {
     logMode: ModelCallMode = 'chat'
   ): AsyncGenerator<{ type: 'thinking' | 'content' | 'sources' | 'tool_result' | 'done'; text?: string; sources?: SearchSource[]; tool?: string; result?: Record<string, unknown> }, void, unknown> {
 
+    // Capabilities of the TARGET model decide tools and what media may pass.
+    const caps = getModelCaps(this.providerId, model);
+
     // Setup Tools
     const tools: Record<string, unknown>[] = [];
 
     // The web_search tool runs whenever search is enabled: API keys (user BYOK
     // or platform) are resolved server-side by the /api/search proxy.
-    if (searchConfig?.enabled && searchConfig?.provider) {
+    // H3: only models that support function calling may be offered tools.
+    if (searchConfig?.enabled && searchConfig.provider && caps.tools) {
       tools.push({
         type: "function",
         function: {
@@ -330,7 +374,7 @@ export class ChutesService {
       });
     }
 
-    if (toolRuntime) {
+    if (toolRuntime && caps.tools) {
       tools.push(
         {
           type: "function",
@@ -368,16 +412,54 @@ export class ChutesService {
 
     const toolsPayload = tools.length > 0 ? tools : undefined;
 
+    // H3 fallback: a model without tools still gets live results — searched once
+    // here and injected, instead of through a tool call it cannot make.
+    let callSystemPrompt = systemPrompt;
+    if (searchConfig?.enabled && searchConfig.provider && !caps.tools) {
+      const query = this.describePrompt(messages);
+      if (query.trim()) {
+        try {
+          if (onStatusChange) onStatusChange('🔍 Searching the web...');
+          const searchAgent = new SearchAgent({
+            tavilyApiKey: searchConfig.provider === 'tavily' ? searchConfig.apiKey : undefined,
+            braveApiKey: searchConfig.provider === 'brave' ? searchConfig.apiKey : undefined,
+            preferredProvider: searchConfig.provider,
+          });
+          const context = await searchAgent.search(query);
+          if (context.synthesizedContext) {
+            callSystemPrompt += `\n\nLIVE WEB SEARCH RESULTS (fetched just now; cite them plainly):\n${context.synthesizedContext}`;
+          }
+        } catch {
+          // Best effort: a search failure must never block the answer.
+        } finally {
+          if (onStatusChange) onStatusChange(null);
+        }
+      }
+    }
+
+    // H8: never ask for more output than the model's window can hold.
+    const maxTokens = caps.contextLength > 0
+      ? Math.min(5000, Math.max(512, Math.floor(caps.contextLength / 4)))
+      : 5000;
+
+    // THE choke point (I5): history is shaped for the target model here, and the
+    // stored conversation is never mutated.
+    const providerMessages = trimToContext(
+      toProviderMessages(messages, caps),
+      caps.contextLength,
+      maxTokens
+    );
+
     const allMessages = [
-      { role: 'system', content: systemPrompt },
-      ...messages
+      { role: 'system', content: callSystemPrompt },
+      ...providerMessages
     ];
 
     const body: Record<string, unknown> = {
       model: model,
       messages: allMessages,
       stream: true,
-      max_tokens: 5000,
+      max_tokens: maxTokens,
       temperature: 1,
     };
 
@@ -388,8 +470,12 @@ export class ChutesService {
     const response = await this.proxyFetch(BASE_LLM_URL, body, { mode: logMode, model, prompt: this.describePrompt(messages) }, signal);
 
     if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(`LLM Error: ${response.status} - ${errorText}`);
+      try {
+        await response.body?.cancel();
+      } catch {
+        void 0;
+      }
+      throw new Error(`LLM Error: ${response.status} - ${friendlyHttpError(response.status)}`);
     }
 
     if (!response.body) throw new Error('No response body');
@@ -420,9 +506,23 @@ export class ChutesService {
             break;
           }
           if (line.startsWith('data: ')) {
+            let data: StreamChunk;
             try {
-              const data = JSON.parse(line.slice(6));
-              const choice = data.choices[0];
+              data = JSON.parse(line.slice(6)) as StreamChunk;
+            } catch {
+              // Keep-alive noise / partial line: skip it, never abort the stream.
+              continue;
+            }
+            // A provider error chunk used to be swallowed (or threw a TypeError on
+            // choices[0]) and left an empty bubble. Surface it.
+            if (data.error) throw new Error(friendlyStreamError(data.error));
+            const choice = data.choices?.[0];
+            if (choice?.finish_reason === 'error') {
+              throw new Error('The model stopped with an error — try again.');
+            }
+            // Body stays inside this block so the tool loop's own errors reach
+            // the caller instead of being logged as a JSON.parse failure.
+            {
               const delta = choice?.delta;
 
               // Handle thinking/reasoning tokens
@@ -570,9 +670,7 @@ export class ChutesService {
                 return;
               }
 
-            } catch (e) {
-              console.warn('Error parsing stream chunk', e);
-            }
+          }
           }
         }
 
