@@ -10,6 +10,7 @@
  * Usage: node scripts/payment_webhook_smoke.mjs
  */
 import assert from 'node:assert/strict';
+import { ALERT_EXTENSIONS, ALERTS, documented } from './payment_alert_helpers.mjs';
 import { createHmac } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -90,7 +91,8 @@ const client = {
 };
 
 // ---------- webhook ----------
-async function loadHandler() {
+let loaded = 0;
+async function loadHandler(edit = (code) => code) {
   let handler;
   globalThis.__test = { serve: (fn) => { handler = fn; }, client };
   globalThis.Deno = { env: { get: (key) => ({ PAYSTACK_SECRET_KEY: SECRET, SUPABASE_URL: 'http://local', SUPABASE_SERVICE_ROLE_KEY: 'local' })[key] } };
@@ -102,8 +104,8 @@ async function loadHandler() {
         'export const serve = globalThis.__test.serve; export const createClient = () => globalThis.__test.client; export const crypto = globalThis.crypto;' }));
     } }],
   });
-  const file = join(work, 'webhook.mjs');
-  writeFileSync(file, bundle.outputFiles[0].text);
+  const file = join(work, `webhook-${loaded++}.mjs`);
+  writeFileSync(file, edit(bundle.outputFiles[0].text));
   await import(pathToFileURL(file));
   return handler;
 }
@@ -116,15 +118,23 @@ async function loadPriceList() {
 }
 
 const handler = await loadHandler();
+// The same webhook after the documented fix: an older plan and its price are on the list too.
+const OLD_BASIC = { id: 'PLN_old_basic', tier: 'basic', price: 800 };
+const handlerWithOldPlan = await loadHandler((code) => code.replace(/PLANS = .*new Map\(\[/, '$&["PLN_old_basic", { tier: "basic", price: 800 }],'));
 const { PRICING_PLANS, CREDIT_PACKAGES } = await loadPriceList();
+const STARTER = CREDIT_PACKAGES[0];
+const NO_USER = { type: 'payment', packageId: STARTER.id };
 const [BASIC, PLUS, PRO] = ['basic', 'plus', 'pro'].map((tier) => PRICING_PLANS.find((plan) => plan.tier === tier));
 
-async function send(event, signature) {
+let logged = [];
+async function send(event, signature, webhook = handler) {
   const body = JSON.stringify(event);
   const { log, error } = console;
-  console.log = console.error = () => {};
+  logged = [];
+  console.log = () => {};
+  console.error = (line) => logged.push(line);
   try {
-    const response = await handler(new Request('http://local/', { method: 'POST', body, headers: {
+    const response = await webhook(new Request('http://local/', { method: 'POST', body, headers: {
       'x-paystack-signature': signature ?? createHmac('sha512', SECRET).update(body).digest('hex') } }));
     return response.status;
   } finally {
@@ -155,6 +165,10 @@ const subs = (user) => rows(`SELECT tier, status, paystack_subscription_code AS 
   FROM subscriptions WHERE user_id = $1 ORDER BY created_at, id`, [user]);
 const endPaidPeriod = (user, plan) => db.query(`UPDATE subscriptions SET current_period_end = (now() AT TIME ZONE 'UTC') - interval '1 minute'
   WHERE user_id = $1 AND tier = $2`, [user, plan.tier]);
+const eventId = (event) => `${event.event}:${event.data.id ?? event.data.subscription_code}`;
+const ledgerRow = async (event) => (await rows('SELECT status, note FROM paystack_event_ledger WHERE paystack_event_id = $1', [eventId(event)]))[0];
+const reopen = async (event) => (await db.query(documented(`UPDATE paystack_event_ledger SET status = 'unmatched'`, { EVENT_ID: eventId(event) }))).affectedRows;
+const close = async (event) => (await db.query(documented(`UPDATE paystack_event_ledger SET status = 'ignored'`, { EVENT_ID: eventId(event) }))).affectedRows;
 const NEW_ACCOUNT = { credits: 10, daily: 0, tier: 'free' };
 
 // ---------- tests ----------
@@ -401,6 +415,155 @@ const tests = {
     assert.deepEqual(await account(user), { credits: 0, daily: 299, tier: 'basic' });
   },
 
+  'refused: a plan missing from the price list is kept for a person': async (user) => {
+    // Renewals may arrive without our metadata.
+    for (const metadata of [{ userId: user, type: 'subscription', planId: OLD_BASIC.id }, '', null]) {
+      const event = planCharge(user, OLD_BASIC, 800, { metadata });
+      assert.equal(await send(event), 200);
+      assert.deepEqual(await ledgerRow(event), { status: 'rejected', note: 'plan is not on the price list' });
+      assert.match(logged.join(), /Payment not granted/);
+    }
+    assert.deepEqual(await account(user), NEW_ACCOUNT);
+  },
+
+  'refused: a pack payment without a user id is kept for a person': async (user) => {
+    for (const userId of [undefined, null, '', 7]) {
+      const event = packCharge(user, STARTER, 100, { metadata: { ...NO_USER, userId } });
+      assert.equal(await send(event), 200);
+      assert.deepEqual(await ledgerRow(event), { status: 'rejected', note: 'no user id on the payment' });
+      assert.match(logged.join(), /Payment not granted/);
+    }
+    const unclear = charge(user, 100, { metadata: { userId: user } });
+    assert.equal(await send(unclear), 200);
+    assert.equal((await ledgerRow(unclear)).status, 'rejected', 'has our user id but no purchase');
+  },
+
+  'refused: the "needs a person" query finds both, payments from elsewhere stay ignored': async (user) => {
+    const refused = [planCharge(user, OLD_BASIC), packCharge(user, STARTER, 100, { metadata: NO_USER })];
+    const elsewhere = [undefined, null, '', {}, { referrer: 'https://example.test' }].map((metadata) => charge(user, 100, { metadata }));
+    for (const event of [...refused, ...elsewhere]) assert.equal(await send(event), 200);
+    const listed = (await rows(documented('SELECT paystack_event_id, created_at'))).map((row) => row.reference);
+    const found = (events) => events.filter((event) => listed.includes(event.data.reference)).length;
+    assert.equal(`${found(refused)} of 2`, '2 of 2');
+    assert.equal(found(elsewhere), 0);
+    for (const event of elsewhere) assert.equal((await ledgerRow(event)).status, 'ignored');
+  },
+
+  'recovery: with the price list fixed, reopening the row and resending grants once': async (user) => {
+    const event = planCharge(user, OLD_BASIC);
+    const create = subscription('create', user, BASIC, `SUB_${user}`);
+    await send(event);
+    assert.equal(await send(create), 500, 'nothing to link yet');
+    assert.equal(await send(event, undefined, handlerWithOldPlan), 200);
+    assert.deepEqual(await account(user), NEW_ACCOUNT, 'resending alone changes nothing');
+
+    assert.equal(await reopen(event), 1, 'the documented UPDATE finds the row');
+    assert.equal(await send(event, undefined, handlerWithOldPlan), 200);
+    assert.deepEqual(await account(user), { credits: 10, daily: 300, tier: 'basic' });
+    assert.deepEqual(await ledgerRow(event), { status: 'processed', note: null });
+
+    assert.equal(await reopen(event), 0, 'a granted payment cannot be reopened');
+    await send(event, undefined, handlerWithOldPlan);
+    const [sub, ...others] = await subs(user);
+    assert.ok(sub.days_left <= 31, 'granted once');
+    assert.deepEqual(others, []);
+
+    // Its subscription event can be closed. A later cancellation still finds the plan.
+    assert.equal(await close(create), 1);
+    assert.equal(await close(event), 0, 'a granted payment cannot be closed');
+    assert.equal(await send(subscription('disable', user, BASIC, `SUB_${user}`)), 200);
+    assert.equal((await subs(user))[0].cancelled, true);
+  },
+
+  'recovery: a pack payment without a user id is granted by hand, once': async (user) => {
+    const event = packCharge(user, STARTER, 100, { metadata: NO_USER });
+    await send(event);
+    const grant = async (id, pack = STARTER) => (await rows(documented(`SELECT record_paystack_event(paystack_event_id, event_type, payload, 'credits'`,
+      { EVENT_ID: eventId(event), USER_ID: id, PACK_CREDITS: pack.credits, PACK_PRICE: pack.price })))[0]?.record_paystack_event;
+    const [details] = await rows(documented('SELECT note, amount_kes', { EVENT_ID: eventId(event) }));
+    assert.equal(details.bought.packageId, STARTER.id);
+    assert.equal(await reopen(event), 1, 'the documented UPDATE finds the row');
+    assert.equal(await grant(user, CREDIT_PACKAGES[2]), undefined, 'a KES 100 payment does not buy the KES 500 pack');
+    assert.equal(await grant('mistyped'), 'unmatched');
+    assert.equal(await grant(user), 'processed');
+    assert.equal(await grant(user), 'duplicate');
+    assert.deepEqual(await account(user), { ...NEW_ACCOUNT, credits: 60 });
+  },
+
+  'recovery: a renewal at an older price is granted by hand and extends the plan': async (user) => {
+    await send(planCharge(user, BASIC));
+    await endPaidPeriod(user, BASIC);
+    const renewal = planCharge(user, BASIC, 800, { metadata: null });
+    assert.equal(await send(renewal), 200);
+    assert.equal((await ledgerRow(renewal)).status, 'rejected');
+    assert.equal(await reopen(renewal), 1);
+    const [current] = await rows(documented('SELECT user_id, tier, price_amount', { EVENT_ID: eventId(renewal) }));
+    assert.deepEqual([current.user_id, current.tier, Number(current.price_amount)], [user, 'basic', BASIC.price]);
+    const [{ record_paystack_event: result }] = await rows(documented(`SELECT record_paystack_event(paystack_event_id, event_type, payload, 'plan'`,
+      { EVENT_ID: eventId(renewal), USER_ID: user, PLAN_TIER: 'basic', OLD_PRICE: 800 }));
+    assert.equal(result, 'processed');
+    const [sub, ...others] = await subs(user);
+    assert.ok(sub.days_left >= 28, `extended by a month (${sub.days_left} days)`);
+    assert.deepEqual(others, []);
+  },
+
+  'alert: a message goes out until every payment is dealt with': async (user) => {
+    const alert = async (always = false) => {
+      await db.exec('TRUNCATE net.sent');
+      const [{ n }] = await rows('SELECT alert_refused_payments($1) AS n', [always]);
+      const sent = await rows('SELECT url, body FROM net.sent');
+      assert.equal(sent.length, n > 0 || always ? 1 : 0);
+      return { n, ...sent[0] };
+    };
+    await db.exec('TRUNCATE paystack_event_ledger');
+    await assert.rejects(alert(), /missing from Vault/, 'a missing secret is an error, not silence');
+    await db.exec(`INSERT INTO vault.decrypted_secrets VALUES ('telegram_bot_token', E'1:test\\n'), ('telegram_chat_id', ' 42')`);
+
+    assert.match((await alert(true)).body.text, /Last payment: none yet$/);
+
+    // Granted, unrelated, or still being resent: nothing to report.
+    const waiting = packCharge(`${user}_new`, STARTER);
+    for (const event of [packCharge(user, STARTER), charge(user, 5), waiting]) await send(event);
+    assert.equal((await alert()).n, 0);
+    assert.match((await alert(true)).body.text, /no payments need a person\. Last payment: \d\d \w{3} \d{4}$/);
+
+    // An unmatched payment counts after a day, a refused one at once.
+    await db.query(`UPDATE paystack_event_ledger SET created_at = (now() AT TIME ZONE 'UTC') - interval '25 hours' WHERE reference = $1`, [waiting.data.reference]);
+    assert.equal((await alert()).n, 1);
+    const refused = [planCharge(user, OLD_BASIC), packCharge(user, STARTER, 100, { metadata: NO_USER }), packCharge(user, STARTER, 5), packCharge(user, STARTER, 100, { currency: 'USD' })];
+    for (const event of refused) await send(event);
+    const { n, url, body } = await alert();
+    assert.equal(n, 5);
+    assert.equal(url, 'https://api.telegram.org/bot1:test/sendMessage');
+    assert.equal(body.chat_id, '42');
+    for (const event of [waiting, ...refused]) assert.ok(body.text.includes(`, ${eventId(event)}: `), eventId(event));
+    assert.match(body.text, /need a person: 5\n- .*KES 800, .*KES 5, .*\n- .*no KES amount, .*\n\nWhat to do/s, 'largest first');
+
+    // A long list still fits in one Telegram message (4096 characters), and small payments cannot push out large ones.
+    for (let i = 0; i < 20; i++) await send(packCharge(user, STARTER, 5));
+    const long = await alert();
+    assert.ok(long.body.text.includes(eventId(refused[0])));
+    assert.equal(long.n, 25);
+    assert.equal(long.body.text.match(/^- /gm).length, 10);
+    assert.ok(long.body.text.length < 4096);
+    assert.match(long.body.text, /\.\.\.and 15 more/);
+
+    // Closing the rows ends the alert.
+    for (const row of await rows(documented('SELECT paystack_event_id, created_at'))) {
+      await db.query(documented(`UPDATE paystack_event_ledger SET status = 'ignored'`, { EVENT_ID: row.paystack_event_id }));
+    }
+    assert.equal((await alert()).n, 0);
+
+    // One daily job, and the function cannot be called through the API.
+    const [job, ...others] = await rows('SELECT schedule, command FROM cron.job');
+    assert.deepEqual(others, []);
+    assert.equal(job.schedule, '0 5 * * *');
+    await db.exec(job.command);
+    const [{ callable }] = await rows(`SELECT bool_or(has_function_privilege(r, 'alert_refused_payments(boolean)', 'EXECUTE')) AS callable
+      FROM unnest(ARRAY['anon', 'authenticated', 'service_role']) r`);
+    assert.equal(callable, false);
+  },
+
   'signature and unrelated events': async (user) => {
     assert.equal(await send(packCharge(user, CREDIT_PACKAGES[0]), 'ab'), 401);
     assert.equal(await send({ event: 'ping' }), 200);
@@ -421,6 +584,8 @@ try {
     await createDatabase();
     await db.exec(before);
     await db.exec(MIGRATION);
+    await db.exec(ALERT_EXTENSIONS);
+    for (let run = 0; run < 2; run++) await db.exec(ALERTS); // safe to run twice
     console.log(`\n${label}`);
     for (const [index, [name, test]] of Object.entries(tests).entries()) {
       const user = `user_${index + 1}`;
