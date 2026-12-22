@@ -61,7 +61,6 @@ interface PhotoshopEditorProps {
   onRequestAuth?: () => void;
   userId?: string | null;
   chutesService?: import('../../services/chutes').ChutesService;
-  deductCredits?: (type: string, model?: string) => Promise<boolean>;
   onExportToMedia?: (blob: Blob, name: string) => void;
 }
 
@@ -91,7 +90,6 @@ export const PhotoshopEditor: React.FC<PhotoshopEditorProps> = ({
   onRequestAuth,
   userId,
   chutesService,
-  deductCredits,
   onExportToMedia,
 }) => {
   const [activeTool, setActiveTool] = useState<PhotoshopTool>('move');
@@ -1008,7 +1006,7 @@ export const PhotoshopEditor: React.FC<PhotoshopEditorProps> = ({
     pushSnapshot(layers, 'AI: ' + action);
     try {
       const { aiGenerateImage, aiEditImage, aiRemoveBackground, aiUpscaleImage, aiStyleTransfer, aiSmartFill } = await import('../../services/aiPhotoService');
-      const config = { chutesService, deductCredits: deductCredits || (async () => true), onRequestAuth, isAuthenticated };
+      const config = { chutesService, onRequestAuth, isAuthenticated };
       let blob: Blob | null = null;
       switch (action) {
         case 'generate': blob = await aiGenerateImage(config, prompt, '16:9'); break;
@@ -1034,7 +1032,7 @@ export const PhotoshopEditor: React.FC<PhotoshopEditorProps> = ({
       }
     } catch (e) { console.error('AI error:', e); }
     finally { setAiGenerating(false); }
-  }, [isAuthenticated, activeLayerId, layers, aiGenerating, pushSnapshot, addImageLayer, updateLayer, chutesService, deductCredits, onRequestAuth]);
+  }, [isAuthenticated, activeLayerId, layers, aiGenerating, pushSnapshot, addImageLayer, updateLayer, chutesService, onRequestAuth]);
 
   const handleFillLayer = useCallback(() => {
     if (!activeLayerId) return;

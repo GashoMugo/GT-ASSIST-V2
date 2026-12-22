@@ -1,7 +1,6 @@
 import { ChutesService } from './chutes';
 import { SupabaseService } from './supabase';
 import { AVAILABLE_EDIT_MODELS, AVAILABLE_IMAGE_MODELS, ImageAspectRatio, MediaItem } from '../types';
-import { getCreditCost } from './creditCosts';
 import { validateToolResult } from './toolOutputValidation';
 
 type SubscriptionTier = 'free' | 'basic' | 'plus' | 'pro';
@@ -67,13 +66,6 @@ export function createBrandStudioToolRuntime(args: {
     return null;
   };
 
-  const maybeDeductCredits = async (action: 'image' | 'edit', model: string) => {
-    if (!userId) return;
-    if (subscriptionTier === 'pro') return;
-    const cost = getCreditCost(action, model);
-    await supabaseService.useCredits(userId, cost, action, model, sessionId);
-  };
-
   const resolveSavedUrl = async (mediaItemId: string): Promise<string | null> => {
     try {
       const history = await supabaseService.getMediaHistory(sessionId);
@@ -99,7 +91,6 @@ export function createBrandStudioToolRuntime(args: {
         if (!prompt) return { type: 'error', message: 'Missing prompt for image generation.' };
 
         const model = AVAILABLE_IMAGE_MODELS.find(m => m.id === 'qwen-image-2512') || AVAILABLE_IMAGE_MODELS[0];
-        await maybeDeductCredits('image', model.id);
         const blob = await chutesService.generateImage({ prompt, modelUrl: model.url, modelId: model.id, aspectRatio });
 
         const id = createId();
@@ -125,8 +116,6 @@ export function createBrandStudioToolRuntime(args: {
         if (!rawImage) return { type: 'error', message: 'Missing image for image edit.' };
 
         const model = AVAILABLE_EDIT_MODELS.find(m => m.id === 'qwen-image-edit') || AVAILABLE_EDIT_MODELS[0];
-        await maybeDeductCredits('edit', model.id);
-
         const blob = await chutesService.editImage({
           prompt,
           image_b64: normalizeBase64(rawImage),

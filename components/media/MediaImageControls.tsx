@@ -11,8 +11,6 @@ type GenerationState = {
 export const MediaImageControls: React.FC<{
   selectedImageModel: string;
   setSelectedImageModel: (v: string) => void;
-  customImageModelUrl: string;
-  setCustomImageModelUrl: (v: string) => void;
   imageAspectRatio: ImageAspectRatio;
   setImageAspectRatio: (v: ImageAspectRatio) => void;
   imagePrompt: string;
@@ -28,8 +26,6 @@ export const MediaImageControls: React.FC<{
 }> = ({
   selectedImageModel,
   setSelectedImageModel,
-  customImageModelUrl,
-  setCustomImageModelUrl,
   imageAspectRatio,
   setImageAspectRatio,
   imagePrompt,
@@ -51,15 +47,7 @@ export const MediaImageControls: React.FC<{
           {AVAILABLE_IMAGE_MODELS.map(m => (
             <option key={m.id} value={m.id}>{m.name}</option>
           ))}
-          <option value="custom">Custom URL...</option>
         </Select>
-
-        {selectedImageModel === 'custom' && (
-          <div className="mt-3 animate-in fade-in slide-in-from-top-2">
-            <Label className="mb-1 block text-xs">Custom Endpoint URL</Label>
-            <Input value={customImageModelUrl} onChange={(e) => setCustomImageModelUrl(e.target.value)} placeholder="https://chutes-..." size="sm" />
-          </div>
-        )}
       </div>
 
       <div className="bg-white/30 dark:bg-slate-800/30 p-4 rounded-2xl border border-white/40 dark:border-white/5 shadow-sm">
@@ -83,7 +71,7 @@ export const MediaImageControls: React.FC<{
             className="h-6 text-xs text-primary hover:text-primary-dark px-2 gap-1.5"
           >
             {isEnhancing ? <Loader2 className="w-3 h-3 animate-spin" /> : <Wand2 className="w-3 h-3" />}
-            Magic Enhance
+            Magic Enhance (1 credit)
           </Button>
         </div>
         <Textarea

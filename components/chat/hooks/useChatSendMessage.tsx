@@ -2,7 +2,7 @@ import { useCallback } from 'react';
 import { AppSettings, BRAND_STUDIO_MODEL_ID, DEFAULT_CHAT_PROVIDER, DEFAULT_SYSTEM_PROMPT, Message, ContentPart, MediaItem, NORMAL_CHAT_APP_FEATURES_CONTEXT, BASE_SYSTEM_CONTEXT, RESPONSE_FORMAT_CONTEXT } from '../../../types';
 import { createBrandStudioToolRuntime } from '../../../services/brandStudioToolRuntime';
 import { KnowledgeBaseService } from '../../../services/knowledgeBase';
-import { chatCharge } from '../../../services/creditCosts';
+import { ApiRefusal, isInsufficientCredits } from '../../../services/apiErrors';
 import { ChutesService } from '../../../services/chutes';
 import { getAppOpenRouterService, resolveOpenRouterModel, describeOpenRouterError } from '../../../services/openrouter';
 import { getModelCaps } from '../../../services/modelCaps';
@@ -33,6 +33,7 @@ export const useChatSendMessage = ({
   messages,
   setMessages,
   attachment,
+  setAttachment,
   clearAttachment,
   setInputValue,
   setIsQuickToolsOpen,
@@ -59,6 +60,7 @@ export const useChatSendMessage = ({
   messages: Message[];
   setMessages: React.Dispatch<React.SetStateAction<Message[]>>;
   attachment: FileAttachment | null;
+  setAttachment: (v: FileAttachment | null) => void;
   clearAttachment: () => void;
   setInputValue: (v: string) => void;
   setIsQuickToolsOpen: (v: boolean) => void;
@@ -74,10 +76,14 @@ export const useChatSendMessage = ({
     }
   }, [abortControllerRef, setIsLoading, setLoadingStatus]);
 
+  /**
+   * `replaceFrom` (Retry and Edit) is the index of the message this one replaces. That message
+   * and the ones after it are deleted once an answer arrives, and come back if none does.
+   */
   const handleSendMessage = useCallback(async (
     textInput: string,
     forcedAttachment?: FileAttachment | null,
-    historyOverride?: Message[]
+    replaceFrom?: number
   ) => {
     const activeAttachment = forcedAttachment !== undefined ? forcedAttachment : attachment;
 
@@ -118,29 +124,8 @@ export const useChatSendMessage = ({
       setMessages(prev => [...prev, { role: 'system', content: `Error: ${notice}`, isError: true }]);
       return;
     }
-    // Chutes and OpenRouter Free both run on GashoTech's keys and bill the
-    // normal chat cost; a BYO OpenRouter key bills nothing (F3). "BYO" means a
-    // key is actually saved — otherwise the request uses the server key.
+    // "BYO" means a key is actually saved — otherwise the request uses the server key.
     const byoActive = provider === 'openrouter-byok' && Boolean(getOpenRouterKey());
-    const { amount: cost, label: creditLabel } = chatCharge(provider, activeModel, byoActive);
-    const charging = cost > 0;
-
-    if (charging && isAuthenticated && userId) {
-      try {
-        await supabaseService.useCredits(userId, cost, 'chat', creditLabel, sessionId);
-        refetchCredits();
-      } catch (error: unknown) {
-        alert('Insufficient credits. Add more credits to continue — or add your own OpenRouter key in Settings to chat free.');
-        return;
-      }
-    } else if (charging) {
-      const guestCredits = parseInt(localStorage.getItem('chutes_guest_credits') || '10');
-      if (guestCredits < cost) {
-        alert('You\'ve used your free guest credits. Sign in to get 10 free credits and continue using the assistant.');
-        return;
-      }
-      localStorage.setItem('chutes_guest_credits', (guestCredits - cost).toString());
-    }
 
     let userContent: string | ContentPart[] = textInput;
 
@@ -173,7 +158,8 @@ export const useChatSendMessage = ({
       model: activeModel
     };
 
-    const currentHistory = historyOverride || messages;
+    const replacing = replaceFrom !== undefined;
+    const currentHistory = replacing ? messages.slice(0, replaceFrom) : messages;
 
     setMessages([...currentHistory, userMsg]);
     setInputValue('');
@@ -182,16 +168,25 @@ export const useChatSendMessage = ({
 
     abortControllerRef.current = new AbortController();
 
-    if (isAuthenticated && userId) {
-      try {
-        const dbId = await supabaseService.saveMessage(userMsg, sessionId, userId);
-        if (dbId) {
-          setMessages(prev => prev.map(m => (m.id === userMsg.id ? { ...m, id: dbId } : m)));
+    // Saves the question, and deletes the messages it replaces. Runs once, and only after the
+    // server has taken the message, because the server charges for it and may refuse.
+    let saved: Promise<void> | null = null;
+    const saveQuestion = (): Promise<void> => {
+      saved ??= (async () => {
+        if (!isAuthenticated || !userId) return;
+        try {
+          const cutoff = replacing ? messages[replaceFrom]?.timestamp : undefined;
+          if (cutoff) await supabaseService.deleteMessagesAfter(sessionId, cutoff - 1);
+          const dbId = await supabaseService.saveMessage(userMsg, sessionId, userId);
+          if (dbId) {
+            setMessages(prev => prev.map(m => (m.id === userMsg.id ? { ...m, id: dbId } : m)));
+          }
+        } catch {
+          void 0;
         }
-      } catch {
-        void 0;
-      }
-    }
+      })();
+      return saved;
+    };
 
     // Hoisted so the abort/error branches address the exact bubble (H7 + Stop).
     const assistantMsg: Message = {
@@ -282,12 +277,13 @@ export const useChatSendMessage = ({
         (status) => setLoadingStatus(status),
         abortControllerRef.current.signal,
         // Repeat-query cache (spec §3 lane B) is opt-in: only the normal send
-        // path. A historyOverride means retry/edit — a deliberate re-roll that
-        // must hit the model again, never the cache.
-        { cacheEligible: historyOverride === undefined }
+        // path. Retry/edit is a deliberate re-roll that must hit the model again,
+        // never the cache.
+        { cacheEligible: !replacing }
       );
 
       for await (const chunk of stream) {
+        if (chunk.type === 'content' || chunk.type === 'thinking' || chunk.type === 'tool_result') void saveQuestion();
         if (chunk.type === 'thinking') {
           fullThinking += chunk.text;
           setMessages(prev =>
@@ -330,6 +326,9 @@ export const useChatSendMessage = ({
         }
       }
 
+      if (!saved) throw new Error('The model returned no answer — try again.');
+      await saved;
+
       assistantMsg.content = fullResponse;
       assistantMsg.thinking = fullThinking || undefined;
 
@@ -344,7 +343,23 @@ export const useChatSendMessage = ({
         }
       }
     } catch (error: unknown) {
-      if (error instanceof Error && error.name === 'AbortError') {
+      // Our server refused before calling the model, so nothing was sent.
+      const refused = error instanceof ApiRefusal;
+      const stopped = error instanceof Error && error.name === 'AbortError';
+      // Put back what was there: the messages a Retry or Edit was going to replace, or the draft.
+      const restore = (refused || replacing) && !saved;
+      // Only while this message is on screen: the user may have opened another chat.
+      const previous = (current: Message[]) => (current.some(m => m.id === userMsg.id) ? messages : current);
+      if (!restore) void saveQuestion();
+      else if (!replacing) {
+        setInputValue(textInput);
+        if (forcedAttachment === undefined) setAttachment(activeAttachment);
+      }
+
+      if (restore && (stopped || isInsufficientCredits(error))) {
+        setMessages(previous);
+        if (!stopped) alert('Insufficient credits. Add more credits to continue — or add your own OpenRouter key in Settings to chat free.');
+      } else if (stopped) {
         // Stop keeps what already streamed; an empty bubble is removed.
         setMessages(prev => prev.flatMap(msg => {
           if (msg.id !== assistantMsg.id) return [msg];
@@ -353,7 +368,7 @@ export const useChatSendMessage = ({
             : [];
         }));
       } else {
-        const rawError = provider === 'chutes'
+        const rawError = provider === 'chutes' || refused
           ? (error as Error).message
           : describeOpenRouterError(error, byoActive);
         // Any 401/403 from /api/* in the chat path is a session problem: the
@@ -366,21 +381,10 @@ export const useChatSendMessage = ({
           content: `Error: ${errorText}`,
           isError: true,
         };
-        setMessages(prev => [...prev.filter(m => m.id !== assistantMsg.id), errorMsg]);
-        // Refund credits on error (not on user abort)
-        if (charging && isAuthenticated && userId) {
-          try {
-            await supabaseService.addCredits(userId, cost, 'refund');
-            refetchCredits();
-          } catch {
-            void 0;
-          }
-        } else if (charging) {
-          const guestCredits = parseInt(localStorage.getItem('chutes_guest_credits') || '10');
-          localStorage.setItem('chutes_guest_credits', String(guestCredits + cost));
-        }
+        setMessages(prev => [...(restore ? previous(prev) : prev.filter(m => m.id !== assistantMsg.id)), errorMsg]);
       }
     } finally {
+      refetchCredits();
       setIsLoading(false);
       setLoadingStatus(null);
       abortControllerRef.current = null;
@@ -400,6 +404,7 @@ export const useChatSendMessage = ({
     messages,
     refetchCredits,
     sessionId,
+    setAttachment,
     setInputValue,
     setIsLoading,
     setIsQuickToolsOpen,
