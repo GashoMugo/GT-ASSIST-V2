@@ -14,6 +14,7 @@ This is the most critical step. The webhook processes payments securely.
 4.  Open the editor.
 5.  Delete everything in the editor and copy-paste the entire code from your local file at: `supabase/functions/paystack-webhook/index.ts`.
 6.  Click **Save and Deploy**.
+7.  In the function's settings, turn off **Verify JWT**. Paystack sends no JWT, so with it on, every payment event is refused.
 
 ### Option B: Using the CLI
 1.  **Open your terminal** in the `gt-assist-v2` folder.
@@ -51,3 +52,16 @@ https://<YOUR_PROJECT_ID>.supabase.co/functions/v1/paystack-webhook
 1.  Make a test payment in the app.
 2.  Check the **Logs** in your Supabase Dashboard (under Edge Functions > paystack-webhook).
 3.  The payment should appear in the `paystack_event_ledger` table with status `processed`.
+
+## 6. Turn On Payment Alerts
+The database sends a Telegram message every morning (08:00 in Nairobi) while a payment needs a person. [DATABASE.md](./DATABASE.md) says what to do then.
+
+1.  In Telegram, create a bot with **@BotFather** and use it for these alerts only. Send the new bot any message, or it cannot write to you.
+2.  Get your chat ID from `https://api.telegram.org/bot<TOKEN>/getUpdates` (`message.chat.id`).
+3.  In Supabase, open **Integrations** -> **Vault** and add two secrets: `telegram_bot_token` and `telegram_chat_id`.
+4.  In the **SQL Editor**, run `supabase/migrations/payment_alerts.sql`. It turns on `pg_cron` and `pg_net`.
+5.  Send a test message:
+    ```sql
+    SELECT alert_refused_payments(true);
+    ```
+    If nothing arrives within a minute, `SELECT status_code, content, error_msg FROM net._http_response ORDER BY created DESC LIMIT 1;` shows Telegram's answer.
