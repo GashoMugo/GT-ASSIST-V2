@@ -11,4 +11,11 @@
 
 - Database: PostgreSQL via Supabase
 - Edge functions: Deno/TypeScript
-- Functions deployed via Supabase CLI
+- Functions deployed via Supabase CLI with `--no-verify-jwt` (Paystack sends no JWT)
+- Payments: `functions/paystack-webhook` checks the signature, amount, currency and plan; `record_paystack_event` records the event and grants in one transaction. Nothing else grants purchases
+- Prices live in `lib/paystack.ts` and in the webhook. Change both together, then redeploy the function
+- Run `migrations/server_side_payment_validation.sql` last, before deploying the webhook, and again after re-running any earlier file
+
+## Verification
+
+- `npm run test:payments` (part of `test:tier1`, so CI runs it)
