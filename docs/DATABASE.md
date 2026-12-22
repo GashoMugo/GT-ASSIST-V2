@@ -75,7 +75,7 @@ Called by the `api/` routes (`service_role`) before each call made with GashoTec
 **Returns**: `charged`, `covered`, `insufficient`, `daily_limit`, or `no_account`.
 
 ### `refund_platform_call`
-Refunds one charge by its ID, once, within 15 minutes, to the pool it came from. Uses `claim_refund`, which marks the charge `refunded_at` and logs a `refund` row with `refund_of`. When a charge covered more calls and a later one fails, it is refunded too, at most 10 times per user and UTC day, because the earlier calls did deliver.
+Refunds one charge by its ID, once, within 15 minutes, to the pool it came from. Uses `claim_refund`, which marks the charge `refunded_at` and logs a `refund` row with `refund_of`. When a charge covered more calls and a later one fails, it is refunded too, at most 10 times per user in 24 hours, because the earlier calls did deliver.
 
 To find charges a user should have got back, look in the Vercel logs for `was not refunded`. The line has the charge ID.
 

@@ -478,7 +478,7 @@ const tests = {
     assert.equal((await account(user)).credits, 9);
   },
 
-  'a message that already got part of its calls is refunded at most 10 times a day': async (user) => {
+  'a message that already got part of its calls is refunded at most 10 times in 24 hours': async (user) => {
     const failSecondCall = async () => {
       provider = works;
       const first = await post('chutes', chatRequest());
@@ -488,11 +488,14 @@ const tests = {
     };
     for (let i = 0; i < 10; i += 1) await failSecondCall();
     assert.equal((await account(user)).credits, 10);
+    // Charged just before midnight and refunded just after: still counts.
+    await db.query(`UPDATE credits_log SET created_at = created_at - interval '1 day' WHERE user_id = $1`, [user]);
     await failSecondCall();
     assert.equal((await account(user)).credits, 9, 'the 11th stays charged');
     await post('chutes', chatRequest());
     assert.equal((await account(user)).credits, 9, 'a message that got nothing is still refunded');
-    await db.query(`UPDATE credits_log SET created_at = created_at - interval '1 day' WHERE user_id = $1`, [user]);
+    await db.query(`UPDATE credits_log SET metadata = metadata || jsonb_build_object('refunded_at', now() - interval '25 hours')
+      WHERE user_id = $1 AND metadata ? 'refunded_at'`, [user]);
     await failSecondCall();
     assert.equal((await account(user)).credits, 9, 'the next day');
   },

@@ -341,7 +341,8 @@ export async function POST(request: Request): Promise<Response> {
     else if (charge) headers['X-Charge-Id'] = charge.id;
     return new Response(text, { status: upstream.status, headers });
   } catch {
-    await charge?.refund(request.signal.aborted);
+    // A cancelled search keeps the charge, because the provider is still paid.
+    if (!request.signal.aborted) await charge?.refund();
     return request.signal.aborted
       ? json({ error: 'Client aborted' }, 499)
       : json({ error: 'Search request failed' }, 502);
