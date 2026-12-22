@@ -92,7 +92,7 @@ If you see `JWT expired` in Supabase responses:
 1. Run the schema in `database/migrations/`.
    - `enable_rls_and_secure_functions.sql` (Clerk JWT-backed RLS + safe RPC)
    - `paystack_event_ledger.sql` (webhook idempotency ledger)
-   - `supabase/migrations/server_side_payment_validation.sql` (run last, before deploying `paystack-webhook`)
+   - `supabase/migrations/server_side_payment_validation.sql` (run last, before deploying `paystack-webhook`; run it again if you re-run an earlier file)
 2. Configure **Storage Buckets**: `chat-audio` and `media-assets`.
 3. Set **RLS Policies** to allow Clerk-authenticated uploads.
 

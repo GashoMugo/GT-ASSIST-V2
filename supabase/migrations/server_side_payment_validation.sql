@@ -4,6 +4,7 @@
 -- Run after enable_rls_and_secure_functions.sql and paystack_event_ledger.sql,
 -- and before deploying the matching paystack-webhook function.
 -- All or nothing, and safe to run more than once.
+-- Run it again after re-running any earlier file, because those redefine some functions.
 BEGIN;
 
 -- -----------------------------------------------------
@@ -422,6 +423,9 @@ BEGIN
   SELECT status INTO v_status FROM paystack_event_ledger
   WHERE paystack_event_id = p_event_id FOR UPDATE;
   IF v_status <> 'unmatched' THEN RETURN 'duplicate'; END IF;
+
+  -- One event at a time per customer, so two subscriptions cannot be mixed up.
+  PERFORM pg_advisory_xact_lock(hashtext(p_customer_code));
 
   IF p_action = 'credits' THEN
     IF p_credits IS NULL OR p_credits <= 0 THEN RAISE EXCEPTION 'invalid credit amount'; END IF;
