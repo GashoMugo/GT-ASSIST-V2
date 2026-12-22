@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* global process, console, fetch, AbortController, Request, Response, ReadableStream, TextEncoder, Buffer */
+/* global process, console, fetch, AbortController, Headers, Request, Response, ReadableStream, TransformStream, TextEncoder, Buffer */
 /**
  * Credit tests: the app's own services and hooks call the real api/ handlers, which charge
  * and refund through the repo's own SQL in an in-process Postgres (PGlite). Only the AI and
@@ -36,10 +36,11 @@ Object.assign(process.env, {
 });
 delete process.env.CLERK_SECRET_KEY;
 
-const token = (sub) => {
+/** A session token, as issued to the site `azp`. */
+const token = (sub, azp = 'https://create.gashotech.com') => {
   const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
   const now = Math.floor(Date.now() / 1000);
-  const text = `${encode({ alg: 'RS256', kid: 'test', typ: 'JWT', cat: 'cl_B7d4PD111AAA' })}.${encode({ sub, iss: 'https://test.clerk.accounts.dev', iat: now - 10, nbf: now - 10, exp: now + 3600 })}`;
+  const text = `${encode({ alg: 'RS256', kid: 'test', typ: 'JWT', cat: 'cl_B7d4PD111AAA' })}.${encode({ sub, azp, iss: 'https://test.clerk.accounts.dev', iat: now - 10, nbf: now - 10, exp: now + 3600 })}`;
   return `${text}.${sign('RSA-SHA256', Buffer.from(text), privateKey).toString('base64url')}`;
 };
 
@@ -93,6 +94,9 @@ const stream = (...parts) => new Response(new ReadableStream({
     else controller.enqueue(new TextEncoder().encode(part));
   },
 }), { headers: { 'Content-Type': 'text/event-stream' } });
+/** A streamed chat answer that sends one part and then stays open. */
+const waiting = (part) => new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(part)); } }),
+  { headers: { 'Content-Type': 'text/event-stream' } });
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
 
 const isChat = (url) => url.endsWith('/chat/completions');
@@ -131,8 +135,9 @@ globalThis.fetch = async (input, init = {}) => {
   if (url.startsWith('/api/')) {
     const method = init.method || 'GET';
     // Stopping a request ends it for the browser at once. The server may still finish it.
-    return withSignal(api[url.split('?')[0]][method](new Request(`http://app.test${url}`, {
+    const response = await withSignal(api[url.split('?')[0]][method](new Request(`http://app.test${url}`, {
       ...init, signal: undefined, headers: { ...init.headers, 'x-forwarded-for': `10.0.0.${nextIp++}` } })), init.signal);
+    return init.signal ? new Response(response.body.pipeThrough(new TransformStream(), { signal: init.signal }), response) : response;
   }
   if (url.startsWith(DATABASE_URL)) return databaseFetch(url, init);
   if (url === 'https://openrouter.ai/api/v1/models') return json({ data: [{ id: 'free/model:free', supported_parameters: ['tools'] }] });
@@ -337,6 +342,14 @@ const tests = {
   },
 
   'the price and the user come from the server, not from the request': async (user) => {
+    for (const [asked, sent] of [[-1, 1], [0.5, 1], [100, 100]]) {
+      providerCalls = [];
+      await (await post('chutes', { targetUrl: CHAT_URL, body: { max_tokens: asked } })).text();
+      await (await post('openrouter', { body: { model: 'free/model:free', max_tokens: asked } })).text();
+      assert.deepEqual(providerCalls.map((call) => call.body.max_tokens), [sent, sent], `max_tokens ${asked}`);
+    }
+    providerCalls = [];
+    await setCredits(user, 10);
     const extra = { amount: 0, price: 0, cost: 0, action: 'free', userId: 'someone_else' };
     await (await post('chutes', { ...chatRequest(extra), body: { ...extra, model: 'm', n: 5, best_of: 5, max_tokens: 1e6 } })).text();
     assert.equal((await account(user)).credits, 9);
@@ -393,11 +406,14 @@ const tests = {
     }
   },
 
-  'only this project\'s own preview addresses': async () => {
+  'only this project\'s own addresses, for the page and for the session token': async (user) => {
+    await setCredits(user, 100);
     for (const [origin, status] of [['https://create.gashotech.com', 200], ['https://gashochat-abc123-gashotoxics-projects.vercel.app', 200],
       ['https://gashochat-git-main-gashotoxics-projects.vercel.app', 200], ['https://gashochat-git-main.vercel.app', 403], ['https://example.test', 403]]) {
       for (const [route, body] of [['chutes', chatRequest()], ['search', { provider: 'tavily', query: 'q' }], ['openrouter', { body: { model: 'free/model:free' } }]]) {
         assert.equal((await post(route, body, { origin })).status, status, `${route} ${origin}`);
+        const issuedThere = await post(route, body, { Authorization: `Bearer ${token(user, origin)}` });
+        assert.equal(issuedThere.status, status === 200 ? 200 : 401, `${route}, token issued to ${origin}`);
       }
     }
   },
@@ -478,7 +494,7 @@ const tests = {
     assert.equal((await account(user)).credits, 9);
   },
 
-  'a message that already got part of its calls is refunded at most 10 times in 24 hours': async (user) => {
+  'a message that already got part of its calls is refunded at most 3 times in 24 hours': async (user) => {
     const failSecondCall = async () => {
       provider = works;
       const first = await post('chutes', chatRequest());
@@ -486,12 +502,12 @@ const tests = {
       provider = () => json({}, 503);
       await post('chutes', chatRequest({ chargeId: first.headers.get('X-Charge-Id') }));
     };
-    for (let i = 0; i < 10; i += 1) await failSecondCall();
+    for (let i = 0; i < 3; i += 1) await failSecondCall();
     assert.equal((await account(user)).credits, 10);
     // Charged just before midnight and refunded just after: still counts.
     await db.query(`UPDATE credits_log SET created_at = created_at - interval '1 day' WHERE user_id = $1`, [user]);
     await failSecondCall();
-    assert.equal((await account(user)).credits, 9, 'the 11th stays charged');
+    assert.equal((await account(user)).credits, 9, 'the 4th stays charged');
     await post('chutes', chatRequest());
     assert.equal((await account(user)).credits, 9, 'a message that got nothing is still refunded');
     await db.query(`UPDATE credits_log SET metadata = metadata || jsonb_build_object('refunded_at', now() - interval '25 hours')
@@ -546,6 +562,28 @@ const tests = {
     }
   },
 
+  'only the response is cancelled, during a pending read: refunded only if no answer had arrived': async (user) => {
+    for (const [route, body] of [['chutes', chatRequest()], ['openrouter', { body: { model: 'free/model:free' } }]]) {
+      for (const [first, left] of [[': keep-alive\n\n', 10], [chunk({ content: 'Hello' }), 9]]) {
+        await setCredits(user, 10);
+        provider = () => waiting(first);
+        const reader = (await post(route, body)).body.getReader();
+        await reader.read();
+        await new Promise((resolve) => realSetTimeout(resolve, 30)); // the server now waits for the next part
+        await reader.cancel();
+        await new Promise((resolve) => realSetTimeout(resolve, 50));
+        assert.equal((await account(user)).credits, left, `${route}, after ${first.trim()}`);
+      }
+    }
+  },
+
+  'an answer sent as "data:" without a space is shown and charged': async (user) => {
+    provider = () => stream(chunk({ content: 'Hello' }).replace('data: ', 'data:'), 'data:[DONE]\n\n');
+    await say(chutes, 'Qwen/Qwen3-32B-TEE');
+    await say(openrouter, 'free/model:free');
+    assert.equal((await account(user)).credits, 8);
+  },
+
   'credits unavailable: the provider is not called, and a lost charge is refunded': async (user) => {
     const refused = async () => {
       const response = await post('chutes', chatRequest());
@@ -562,7 +600,15 @@ const tests = {
     databaseFetch = rpc;
     delete process.env.SUPABASE_SERVICE_ROLE_KEY;
     await refused();
+    // A key pasted with a line break: fetch refuses it with an error that contains the key.
+    const logged = [];
+    console.warn = (text) => logged.push(text);
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'service\nkey';
+    databaseFetch = async (_url, init) => new Response(null, { headers: new Headers(init.headers) });
+    await refused();
     process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-key';
+    assert.equal(logged.length, 2);
+    assert.ok(!logged.join().includes('service\nkey'), 'the key is not logged');
   },
 
   'a refund is tried again when the database is briefly unavailable': async (user) => {
@@ -630,7 +676,8 @@ const tests = {
     assert.equal((await attempt('no credits', 0)).messages.length, 2);
     assert.match(alerts.join(), /^Insufficient credits/);
     alerts = [];
-    for (const response of [() => json({}, 500), () => stream(DONE), () => { throw new TypeError('fetch failed'); }]) {
+    for (const response of [() => json({}, 500), () => stream(DONE), () => { throw new TypeError('fetch failed'); },
+      () => stream(chunk({ content: 'Hel' }), new Error('reset'))]) {
       provider = response;
       const page = await attempt('fails');
       assert.equal(page.messages.length, 3);
@@ -657,6 +704,17 @@ const tests = {
     left.stop();
     await leaving;
     assert.deepEqual(left.messages, other);
+  },
+
+  'Retry stopped after its first words: they are kept and replace the old answer': async (user) => {
+    provider = () => waiting(chunk({ content: 'Hel' }));
+    const page = chatPage(user);
+    const sending = page.send('new question', null, 0);
+    await waitFor(() => contents(page).includes('Hel'));
+    page.stop();
+    await sending;
+    assert.deepEqual(contents(page), ['new question', 'Hel']);
+    assert.deepEqual(page.steps, ['deleted after 999', 'saved user', 'saved assistant', 'balance reloaded']);
   },
 
   'a refused message goes back to the input box': async (user) => {

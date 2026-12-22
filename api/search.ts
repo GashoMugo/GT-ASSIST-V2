@@ -52,17 +52,19 @@ const ALLOWED_ORIGINS = new Set([
 const isProjectPreviewHost = (hostname: string): boolean =>
   /^gashochat-[a-z0-9-]+-gashotoxics-projects\.vercel\.app$/.test(hostname);
 
+const isOwnOrigin = (origin: string): boolean => {
+  if (ALLOWED_ORIGINS.has(origin)) return true;
+  try {
+    return isProjectPreviewHost(new URL(origin).hostname);
+  } catch {
+    return false;
+  }
+};
+
 /** 403 when a browser Origin is present and not ours; null when allowed. */
 const guardOrigin = (request: Request): Response | null => {
   const origin = request.headers.get('origin');
-  if (!origin) return null;
-  if (ALLOWED_ORIGINS.has(origin)) return null;
-  try {
-    if (isProjectPreviewHost(new URL(origin).hostname)) return null;
-  } catch {
-    // fall through to reject
-  }
-  return json({ error: 'Origin not allowed' }, 403);
+  return !origin || isOwnOrigin(origin) ? null : json({ error: 'Origin not allowed' }, 403);
 };
 
 const WINDOW_MS = 60_000;
@@ -122,7 +124,10 @@ const requireSession = async (request: Request): Promise<string | Response> => {
   const match = /^Bearer\s+(.+)$/i.exec(header.trim());
   if (!match) return json({ error: 'Authentication required' }, 401);
   try {
-    return (await verifyToken(match[1].trim(), { secretKey, jwtKey })).sub;
+    const { azp, sub } = await verifyToken(match[1].trim(), { secretKey, jwtKey });
+    // The site the token was issued to. Checked here and not with Clerk's `authorizedParties`,
+    // which takes exact addresses only: every preview deployment has a new one.
+    return azp && !isOwnOrigin(azp) ? json({ error: 'Invalid session token' }, 401) : sub;
   } catch (error) {
     const reason = (error as { reason?: string })?.reason;
     return json({ error: reason === 'token-expired' ? 'Session token expired' : 'Invalid session token' }, 401);
@@ -159,7 +164,7 @@ const creditRpc = async (name: string, args: Record<string, unknown>): Promise<u
     body: JSON.stringify(args),
     signal: AbortSignal.timeout(5000),
     redirect: 'error',
-  });
+  }).catch(() => { throw new Error(`${name} got no answer`); }); // never pass on the original text: it can hold the key
   if (!response.ok) throw new Error(`${name} answered HTTP ${response.status}`);
   return response.json();
 };

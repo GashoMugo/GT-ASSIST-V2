@@ -15,18 +15,15 @@ export const PricingPage: React.FC<PricingPageProps> = ({ onBack }) => {
     const { credits, subscriptionTier, refetch } = useCredits();
     const [loading, setLoading] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
-    const [showSuccess, setShowSuccess] = useState(false);
+    const [paidReference, setPaidReference] = useState<string | null>(null);
     const [config, setConfig] = useState<any>(null);
     const initializePayment = usePaystackPayment(config);
 
     const handlePaystackSuccess = (reference: Record<string, unknown>) => {
         console.log('Payment successful:', reference);
         setLoading(null);
-        setShowSuccess(true);
+        setPaidReference(String(reference.reference));
         setError(null);
-
-        // Hide success message after 5 seconds
-        setTimeout(() => setShowSuccess(false), 5000);
 
         // Refresh credits after a delay to allow webhook to process
         setTimeout(() => {
@@ -157,10 +154,10 @@ export const PricingPage: React.FC<PricingPageProps> = ({ onBack }) => {
                     </div>
                 )}
 
-                {showSuccess && (
+                {paidReference && (
                     <div className="mb-8 p-4 rounded-xl bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800/20 text-emerald-600 dark:text-emerald-400 text-sm text-center font-bold animate-in fade-in slide-in-from-top-2 flex items-center justify-center gap-2">
-                        <Check className="w-5 h-5" />
-                        Payment successful! Your credits will be updated shortly.
+                        <Check className="w-5 h-5 shrink-0" />
+                        Payment received. Your credits or plan should appear within a few minutes. If not, contact us with reference {paidReference}.
                     </div>
                 )}
 

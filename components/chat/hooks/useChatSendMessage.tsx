@@ -78,7 +78,7 @@ export const useChatSendMessage = ({
 
   /**
    * `replaceFrom` (Retry and Edit) is the index of the message this one replaces. That message
-   * and the ones after it are deleted once an answer arrives, and come back if none does.
+   * and the ones after it are deleted once the answer is complete, and come back if it fails.
    */
   const handleSendMessage = useCallback(async (
     textInput: string,
@@ -203,6 +203,7 @@ export const useChatSendMessage = ({
 
       let fullResponse = '';
       let fullThinking = '';
+      let answered = false;
 
       const providerKey = settings.searchProvider === 'brave'
         ? (settings.braveApiKey || '')
@@ -283,7 +284,11 @@ export const useChatSendMessage = ({
       );
 
       for await (const chunk of stream) {
-        if (chunk.type === 'content' || chunk.type === 'thinking' || chunk.type === 'tool_result') void saveQuestion();
+        if (chunk.type === 'content' || chunk.type === 'thinking' || chunk.type === 'tool_result') {
+          answered = true;
+          // A Retry or Edit waits for the whole answer, because saving deletes the old messages.
+          if (!replacing) void saveQuestion();
+        }
         if (chunk.type === 'thinking') {
           fullThinking += chunk.text;
           setMessages(prev =>
@@ -326,8 +331,8 @@ export const useChatSendMessage = ({
         }
       }
 
-      if (!saved) throw new Error('The model returned no answer — try again.');
-      await saved;
+      if (!answered) throw new Error('The model returned no answer — try again.');
+      await saveQuestion();
 
       assistantMsg.content = fullResponse;
       assistantMsg.thinking = fullThinking || undefined;

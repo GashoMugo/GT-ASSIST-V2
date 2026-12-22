@@ -75,7 +75,9 @@ Called by the `api/` routes (`service_role`) before each call made with GashoTec
 **Returns**: `charged`, `covered`, `insufficient`, `daily_limit`, or `no_account`.
 
 ### `refund_platform_call`
-Refunds one charge by its ID, once, within 15 minutes, to the pool it came from. Uses `claim_refund`, which marks the charge `refunded_at` and logs a `refund` row with `refund_of`. When a charge covered more calls and a later one fails, it is refunded too, at most 10 times per user in 24 hours, because the earlier calls did deliver.
+Refunds one charge by its ID, once, within 15 minutes, to the pool it came from. Uses `claim_refund`, which marks the charge `refunded_at` and logs a `refund` row with `refund_of`. When a charge covered more calls and a later one fails, it is refunded too, at most 3 times per user in 24 hours, because the earlier calls did deliver.
+
+**Not refunded**: pressing Stop, or losing the connection, can cost 1 credit (2 for an upscale), even before anything arrived. Vercel tells the `api/` routes about a disconnect only when `supportsCancellation` is set in `vercel.json`, and it is not. Cancelled images and videos stay charged either way, because the provider is still paid.
 
 To find charges a user should have got back, look in the Vercel logs for `was not refunded`. The line has the charge ID.
 

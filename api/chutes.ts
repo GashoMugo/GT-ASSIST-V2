@@ -61,17 +61,19 @@ const ALLOWED_ORIGINS = new Set([
 const isProjectPreviewHost = (hostname: string): boolean =>
   /^gashochat-[a-z0-9-]+-gashotoxics-projects\.vercel\.app$/.test(hostname);
 
+const isOwnOrigin = (origin: string): boolean => {
+  if (ALLOWED_ORIGINS.has(origin)) return true;
+  try {
+    return isProjectPreviewHost(new URL(origin).hostname);
+  } catch {
+    return false;
+  }
+};
+
 /** 403 when a browser Origin is present and not ours; null when allowed. */
 const guardOrigin = (request: Request): Response | null => {
   const origin = request.headers.get('origin');
-  if (!origin) return null;
-  if (ALLOWED_ORIGINS.has(origin)) return null;
-  try {
-    if (isProjectPreviewHost(new URL(origin).hostname)) return null;
-  } catch {
-    // fall through to reject
-  }
-  return json({ error: 'Origin not allowed' }, 403);
+  return !origin || isOwnOrigin(origin) ? null : json({ error: 'Origin not allowed' }, 403);
 };
 
 const WINDOW_MS = 60_000;
@@ -131,7 +133,10 @@ const requireSession = async (request: Request): Promise<string | Response> => {
   const match = /^Bearer\s+(.+)$/i.exec(header.trim());
   if (!match) return json({ error: 'Authentication required' }, 401);
   try {
-    return (await verifyToken(match[1].trim(), { secretKey, jwtKey })).sub;
+    const { azp, sub } = await verifyToken(match[1].trim(), { secretKey, jwtKey });
+    // The site the token was issued to. Checked here and not with Clerk's `authorizedParties`,
+    // which takes exact addresses only: every preview deployment has a new one.
+    return azp && !isOwnOrigin(azp) ? json({ error: 'Invalid session token' }, 401) : sub;
   } catch (error) {
     const reason = (error as { reason?: string })?.reason;
     return json({ error: reason === 'token-expired' ? 'Session token expired' : 'Invalid session token' }, 401);
@@ -168,7 +173,7 @@ const creditRpc = async (name: string, args: Record<string, unknown>): Promise<u
     body: JSON.stringify(args),
     signal: AbortSignal.timeout(5000),
     redirect: 'error',
-  });
+  }).catch(() => { throw new Error(`${name} got no answer`); }); // never pass on the original text: it can hold the key
   if (!response.ok) throw new Error(`${name} answered HTTP ${response.status}`);
   return response.json();
 };
@@ -251,7 +256,10 @@ const isChatAnswer = (text: string): boolean => {
 /**
  * Passes a chat stream through unchanged and refunds the charge when it fails:
  * - the provider reports an error or drops the connection: refund;
- * - it ends, or the user stops it, before any answer arrived: refund;
+ * - it ends before any answer arrived: refund;
+ * - the user stops it or loses the connection before any answer arrived: refund, but only if
+ *   Vercel reports the disconnect. It does that only with `supportsCancellation` in vercel.json,
+ *   which is not set, so this can cost the user 1 credit;
  * - `endsAt` is reached: an answer that has started ends cleanly and stays charged,
  *   otherwise refund. Without this the platform kills the function and nobody refunds.
  */
@@ -267,6 +275,7 @@ const settleChat = (
   let rest = '';
   let answered = false;
   let ended = false;
+  let cancelled = false;
 
   /** Reads the complete lines so far. True when one of them is a provider error. */
   const readLines = (text: string): boolean => {
@@ -275,8 +284,8 @@ const settleChat = (
     rest = lines.pop() || '';
     let failed = false;
     for (const line of lines) {
-      if (!line.startsWith('data: ')) continue;
-      const data = line.slice(6).trim();
+      if (!line.startsWith('data:')) continue;
+      const data = line.slice(5).trim();
       if (data === '[DONE]') {
         ended = true;
         continue;
@@ -324,12 +333,14 @@ const settleChat = (
         }
       } catch (error) {
         clearTimeout(timer);
-        if (!client.aborted) await charge.refund();
+        // After a cancel, passing anything on throws here. That is not a failed answer.
+        if (!client.aborted && !cancelled) await charge.refund();
         else if (!answered) await charge.refund(true);
         controller.error(error);
       }
     },
     async cancel(reason) {
+      cancelled = true;
       clearTimeout(timer);
       reader.cancel(reason).catch(() => undefined);
       if (!answered) await charge.refund(true);
@@ -390,7 +401,7 @@ const boundChat = (body: Record<string, unknown>): Record<string, unknown> => ({
   n: undefined,
   best_of: undefined,
   max_completion_tokens: undefined,
-  max_tokens: Math.min(Number(body.max_tokens) || MAX_CHAT_TOKENS, MAX_CHAT_TOKENS),
+  max_tokens: Math.min(Math.max(1, Math.floor(Number(body.max_tokens) || MAX_CHAT_TOKENS)), MAX_CHAT_TOKENS),
 });
 
 export async function POST(request: Request): Promise<Response> {
@@ -492,7 +503,7 @@ export async function POST(request: Request): Promise<Response> {
     return new Response(new Blob([result]).stream(), { status: upstream.status, headers });
   } catch {
     if (request.signal.aborted) {
-      // Cancelling an image or video keeps the charge, because the provider is still paid.
+      // Cancelling an image or video, or losing the connection, keeps the charge: the provider is still paid.
       if (isChat) await charge?.refund(true);
       return json({ error: 'Client aborted' }, 499);
     }

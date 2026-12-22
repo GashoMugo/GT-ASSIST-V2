@@ -140,7 +140,7 @@ $$;
 
 -- Refunds one charge to the credits it came from. False when there is nothing left to refund.
 -- When a charge covered more calls, the earlier ones did deliver. Those refunds are limited to
--- 10 per user in 24 hours.
+-- 3 per user in 24 hours.
 CREATE OR REPLACE FUNCTION public.refund_platform_call(p_user_id text, p_charge_id uuid)
 RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE
@@ -152,7 +152,7 @@ BEGIN
   PERFORM 1 FROM users WHERE id = p_user_id FOR UPDATE;
   SELECT -amount, COALESCE(metadata, '{}'::jsonb) ? 'covered_calls' INTO v_amount, v_covered
   FROM credits_log WHERE id = p_charge_id AND user_id = p_user_id;
-  IF v_covered AND 10 <= (
+  IF v_covered AND 3 <= (
     SELECT count(*) FROM credits_log
     WHERE user_id = p_user_id AND metadata ? 'covered_calls'
       AND (metadata->>'refunded_at')::timestamptz > now() - interval '24 hours'

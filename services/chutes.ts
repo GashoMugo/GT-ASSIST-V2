@@ -489,17 +489,17 @@ export class ChutesService {
 
         for (const line of lines) {
           if (line.trim() === '') continue;
-          if (line.trim() === 'data: [DONE]') {
+          if (/^data: *\[DONE\]$/.test(line.trim())) {
             if (!sawDone) {
               sawDone = true;
               yield { type: 'done' };
             }
             break;
           }
-          if (line.startsWith('data: ')) {
+          if (line.startsWith('data:')) {
             let data: StreamChunk;
             try {
-              data = JSON.parse(line.slice(6)) as StreamChunk;
+              data = JSON.parse(line.slice(5)) as StreamChunk;
             } catch {
               // Keep-alive noise / partial line: skip it, never abort the stream.
               continue;
