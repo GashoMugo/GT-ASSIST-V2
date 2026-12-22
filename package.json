@@ -14,9 +14,9 @@
     "typecheck": "tsc --noEmit",
     "scan:secrets": "node scripts/scan-dist-secrets.mjs",
     "test:api": "node scripts/api_smoke.mjs && node scripts/openrouter_smoke.mjs",
-    "test:tier1": "node scripts/chat_pipeline_smoke.mjs && node scripts/credit_policy_smoke.mjs && node scripts/model_call_log_smoke.mjs && node scripts/tool_validation_smoke.mjs && node scripts/query_cache_smoke.mjs && npm run test:payments",
+    "test:tier1": "node scripts/chat_pipeline_smoke.mjs && node scripts/model_call_log_smoke.mjs && node scripts/tool_validation_smoke.mjs && node scripts/query_cache_smoke.mjs && npm run test:payments && npm run test:credits && npm run test:api",
     "test:payments": "node scripts/payment_webhook_smoke.mjs",
-    "test:credits": "node scripts/credit_policy_smoke.mjs"
+    "test:credits": "node scripts/credits_smoke.mjs"
   },
   "dependencies": {
     "@clerk/backend": "^3.35.1",

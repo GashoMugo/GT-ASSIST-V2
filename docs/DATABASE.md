@@ -61,6 +61,24 @@ Tracks generated artifacts (Images, Videos). RLS enforces user isolation.
 
 ## 🔧 Critical Functions (PostgreSQL RPCs)
 
+### Who changes a balance
+Only the server. The `api/` routes charge before a provider call and refund it if it fails, and the Paystack webhook adds purchases. The browser only reads the balance.
+
+### `charge_platform_call`
+Called by the `api/` routes (`service_role`) before each call made with GashoTech's keys. A user's own key is not charged.
+
+**Logic**: Locks the user's row, checks the daily cap, then charges through `deduct_user_credits`. The charge ID is the `credits_log` ID.
+- **One charge per message**: a chat charge covers up to 6 more chat or search calls by the same user within 10 minutes.
+- **Free calls** (text to speech, transcription, embeddings) cost 0, but the user must have credits left.
+- **Daily cap**: `platform_calls_daily` counts every call per user and UTC day, for all plans. The limit is `DAILY_CALL_LIMIT` in the three `api/` files.
+
+**Returns**: `charged`, `covered`, `insufficient`, `daily_limit`, or `no_account`.
+
+### `refund_platform_call`
+Refunds one charge by its ID, once, within 15 minutes, to the pool it came from. Uses `claim_refund`, which marks the charge `refunded_at` and logs a `refund` row with `refund_of`. When a charge covered more calls and a later one fails, it is refunded too, at most 10 times per user and UTC day, because the earlier calls did deliver.
+
+To find charges a user should have got back, look in the Vercel logs for `was not refunded`. The line has the charge ID.
+
 ### `deduct_user_credits`
 **Logic**: Two-pool system. 
 1. **JIT Reset**: Checks if daily credits need a reset (`last_credit_reset < TODAY`) before deducting.
