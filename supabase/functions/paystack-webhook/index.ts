@@ -62,16 +62,18 @@ function decide(type: string, data: any): Decision {
 
     // One payment buys one thing, so a plan charge never also adds a credit pack.
     if (planCode) {
-      if (!plan) return { p_action: "ignored", p_user_id, p_note: "not one of our plans" };
+      if (!plan) return { p_action: "rejected", p_user_id, p_note: "plan is not on the price list" };
       return paid(plan.price) ? { p_action: "plan", p_user_id, p_tier: plan.tier } : wrongPayment;
     }
-    if (metadata.type === "payment" && p_user_id) {
+    if (metadata.type === "payment") {
+      if (!p_user_id) return { p_action: "rejected", p_note: "no user id on the payment" };
       const pack = CREDIT_PACKS.get(metadata.packageId);
       if (!pack) return { p_action: "rejected", p_user_id, p_note: "unknown credit pack" };
       return paid(pack.price) ? { p_action: "credits", p_user_id, p_credits: pack.credits } : wrongPayment;
     }
     if (metadata.type === "subscription") return { p_action: "rejected", p_user_id, p_note: "no Paystack plan on the charge" };
-    return { p_action: "ignored", p_user_id, p_note: "not a purchase from this app" };
+    if (metadata.userId || metadata.packageId || metadata.planId) return { p_action: "rejected", p_user_id, p_note: "does not say what was bought" };
+    return { p_action: "ignored", p_note: "not a purchase from this app" };
   }
 
   if (type === "subscription.create" || type === "subscription.disable" || type === "subscription.not_renew") {
