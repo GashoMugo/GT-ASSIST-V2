@@ -170,7 +170,7 @@ const MediaStudio: React.FC<MediaStudioProps> = ({ settings, isAuthenticated, on
 
     // Handle Video Mode Switching
     useEffect(() => {
-        const compatibleModels = AVAILABLE_VIDEO_MODELS.filter(m => m.type === videoMode);
+        const compatibleModels = AVAILABLE_VIDEO_MODELS.filter(m => m.type === videoMode && !m.disabled);
         if (compatibleModels.length > 0) {
             setSelectedVideoModel(compatibleModels[0].id);
         }
