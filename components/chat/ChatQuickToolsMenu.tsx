@@ -135,7 +135,7 @@ export const ChatQuickToolsMenu: React.FC<ChatQuickToolsMenuProps> = ({
                 }
                 if (subscriptionTier !== 'plus' && subscriptionTier !== 'pro') {
                   onClose();
-                  window.location.href = '/#pricing';
+                  window.dispatchEvent(new CustomEvent('open-view', { detail: 'pricing' }));
                   return;
                 }
                 onToggleBrandTools();

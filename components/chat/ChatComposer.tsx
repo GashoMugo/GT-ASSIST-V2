@@ -236,7 +236,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                           return;
                         }
                         if (subscriptionTier !== 'plus' && subscriptionTier !== 'pro') {
-                          window.location.href = '/#pricing';
+                          window.dispatchEvent(new CustomEvent('open-view', { detail: 'pricing' }));
                           return;
                         }
                         onToggleBrandTools();
