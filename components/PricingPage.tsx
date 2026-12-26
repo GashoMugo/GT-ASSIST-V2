@@ -253,11 +253,12 @@ export const PricingPage: React.FC<PricingPageProps> = ({ onBack }) => {
                                     <Button
                                         onClick={() => handleSubscribe(plan.id, plan.price)}
                                         disabled={!isSignedIn || isCurrentPlan || loading === plan.id}
-                                        className={`w-full rounded-2xl py-6 font-bold transition-all
+                                        variant={isPremium && !isCurrentPlan ? 'primary' : 'secondary'}
+                                        className={`w-full rounded-2xl py-6 font-bold transition-all disabled:!opacity-100
                                             ${isCurrentPlan
-                                                ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 cursor-default'
+                                                ? '!bg-slate-100 dark:!bg-slate-800 cursor-default'
                                                 : isPremium
-                                                    ? 'bg-primary text-white hover:bg-primary-dark shadow-lg shadow-primary/20'
+                                                    ? 'bg-primary !text-slate-900 hover:bg-primary-dark shadow-lg shadow-primary/20'
                                                     : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-black dark:text-white hover:bg-slate-50 dark:hover:bg-slate-700'}`}
                                     >
                                         {loading === plan.id ? 'Processing...' : isCurrentPlan ? 'Current Plan' : `Join ${plan.name}`}
