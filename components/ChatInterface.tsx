@@ -66,6 +66,18 @@ const extractNodeText = (node: React.ReactNode): string => {
   return '';
 };
 
+/** The picture, clip or sound sent with a message, ready to send again. */
+const attachmentOf = (content: Message['content']): FileAttachment | null => {
+  if (typeof content === 'string') return null;
+  for (const part of content) {
+    const type = part.image_url ? 'image' : part.video_url ? 'video' : part.audio_url ? 'audio' : null;
+    if (!type) continue;
+    const data = (part.image_url ?? part.video_url ?? part.audio_url).url;
+    return { type, name: `attached ${type}`, data, mimeType: /^data:([^;,]+)/.exec(data)?.[1] ?? `${type}/*` };
+  }
+  return null;
+};
+
 const escapeHtml = (value: string) =>
   value
     .replaceAll('&', '&amp;')
@@ -380,41 +392,33 @@ const ChatInterface: React.FC<ChatInterfaceProps> = ({ settings, onUpdateSetting
     // If retrying a USER message: We resend that message content. History is everything BEFORE this message.
     // If retrying an ASSISTANT message: We resend the LAST USER message (index-1). History is everything BEFORE the user message.
 
-    let text = '';
-    let retryAttachment: FileAttachment | null = null;
-    let targetIndex = index;
-
-    if (msg.role === 'assistant') {
-      // Retry the assistant response = re-run the user prompt before it
-      targetIndex = index - 1;
-      if (targetIndex < 0) return; // Should not happen
-      const userMsg = messages[targetIndex];
-      // Type safe extraction
-      if (typeof userMsg.content === 'string') {
-        text = userMsg.content;
-      } else if (Array.isArray(userMsg.content)) {
-        userMsg.content.forEach(part => {
-          if (part.type === 'text') text += (part.text || '');
-          if (part.type === 'image_url' && part.image_url) {
-            retryAttachment = { type: 'image', name: 'retry.png', data: part.image_url.url, mimeType: 'image/png' };
-          }
-        });
-      }
-    } else {
-      // Retrying the user's own message
-      if (typeof msg.content === 'string') {
-        text = msg.content;
-      } else if (Array.isArray(msg.content)) {
-        msg.content.forEach(part => {
-          if (part.type === 'text') text += (part.text || '');
-          if (part.type === 'image_url' && part.image_url) {
-            retryAttachment = { type: 'image', name: 'retry.png', data: part.image_url.url, mimeType: 'image/png' };
-          }
-        });
-      }
+    if (msg.role === 'system') {
+      // A failure notice re-asks exactly what failed. With nothing on record there is nothing to send.
+      if (!msg.retry) return;
+      const { text, attachment: failed, from } = msg.retry;
+      // Replace only if that message is still here and nothing was added after the notice.
+      const at = from === undefined ? -1 : messages.findIndex(m => m.timestamp === from);
+      const addedSince = messages.slice(index + 1).some(m => !m.isError);
+      // If the box still holds this same message, send it as the draft, which clears the box.
+      const isDraft = inputValue === text && attachment === failed;
+      handleSendMessage(text, isDraft ? undefined : failed, at >= 0 && !addedSince ? at : undefined, msg);
+      return;
     }
 
-    handleSendMessage(text, retryAttachment, targetIndex);
+    // Retrying an answer re-runs the question before it; retrying a question re-runs itself.
+    let targetIndex = index;
+    if (msg.role === 'assistant') {
+      targetIndex = index - 1;
+      // Skip any notices between the answer and its question.
+      while (targetIndex >= 0 && messages[targetIndex].role !== 'user') targetIndex -= 1;
+      if (targetIndex < 0) return;
+    }
+    const { content } = messages[targetIndex];
+    const text = typeof content === 'string'
+      ? content
+      : content.map(part => (part.type === 'text' ? part.text || '' : '')).join('');
+
+    handleSendMessage(text, attachmentOf(content), targetIndex);
   };
 
   const handleEdit = (msg: Message, index: number) => {
@@ -424,7 +428,7 @@ const ChatInterface: React.FC<ChatInterfaceProps> = ({ settings, onUpdateSetting
   const handleSaveEdit = (newContent: string) => {
     if (!editingMessage) return;
     // The edited text is sent as a new message in place of this one and everything after it.
-    handleSendMessage(newContent, null, editingMessage.index);
+    handleSendMessage(newContent, attachmentOf(editingMessage.message.content), editingMessage.index);
 
     setEditingMessage(null);
   };
@@ -466,7 +470,7 @@ const ChatInterface: React.FC<ChatInterfaceProps> = ({ settings, onUpdateSetting
     setBranchingIndex(null);
 
     // Branching: Create a new session with messages up to this point
-    const branchedHistory = messages.slice(0, index + 1);
+    const branchedHistory = messages.slice(0, index + 1).filter(m => !m.isError && m.role !== 'system');
     const newSessionId = crypto.randomUUID();
 
     // Determine title
@@ -497,7 +501,8 @@ const ChatInterface: React.FC<ChatInterfaceProps> = ({ settings, onUpdateSetting
           id: undefined,
           timestamp: baseTime
         };
-        await supabaseService.saveMessage(newMsg, newSessionId, userId);
+        // The last argument keeps the picture of a stopped answer in the copy.
+        await supabaseService.saveMessage(newMsg, newSessionId, userId, true);
       }
     } else {
       localStorage.setItem(`chutes_messages_${newSessionId}`, JSON.stringify(branchedHistory));
@@ -610,6 +615,8 @@ const ChatInterface: React.FC<ChatInterfaceProps> = ({ settings, onUpdateSetting
         const transcription = await chutesService.transcribe({ audio_b64: audioBase64 });
 
         if (transcription && transcription.trim()) {
+          // Sending turns loading on again; some sends stop before they ever would turn it off.
+          setIsLoading(false);
           handleSendMessage(transcription);
         } else {
           setIsLoading(false);

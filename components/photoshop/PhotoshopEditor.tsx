@@ -296,7 +296,11 @@ export const PhotoshopEditor: React.FC<PhotoshopEditorProps> = ({
   const zoomOutRef = useRef(zoomOut);
   const zoomToRef = useRef(zoomTo);
   const layersRef = useRef(layers);
-  const removeLayerRef = useRef(removeLayer);
+  const deleteLayer = (layerId: string) => {
+    pushSnapshot(layersRef.current, 'Delete layer');
+    removeLayer(layerId);
+  };
+  const removeLayerRef = useRef<(layerId: string) => void>(removeLayer);
   const activeLayerIdRef = useRef(activeLayerId);
   undoRef.current = undo;
   redoRef.current = redo;
@@ -305,7 +309,7 @@ export const PhotoshopEditor: React.FC<PhotoshopEditorProps> = ({
   zoomOutRef.current = zoomOut;
   zoomToRef.current = zoomTo;
   layersRef.current = layers;
-  removeLayerRef.current = removeLayer;
+  removeLayerRef.current = deleteLayer;
   activeLayerIdRef.current = activeLayerId;
 
   // Phase 4: Refs for keyboard handler
@@ -1902,7 +1906,7 @@ export const PhotoshopEditor: React.FC<PhotoshopEditorProps> = ({
                 if (l) setLayerLocked(id, !l.locked);
               }}
               onDuplicate={duplicateLayer}
-              onRemove={removeLayer}
+              onRemove={deleteLayer}
               onReorder={reorderLayer}
               onAddGroup={() => { pushSnapshot(layers, 'New group'); addGroup(); }}
               onAddToGroup={(layerId, groupId) => { pushSnapshot(layers, 'Add to group'); addToGroup(layerId, groupId); }}

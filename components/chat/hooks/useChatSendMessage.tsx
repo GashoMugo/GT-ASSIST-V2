@@ -83,12 +83,17 @@ export const useChatSendMessage = ({
   const handleSendMessage = useCallback(async (
     textInput: string,
     forcedAttachment?: FileAttachment | null,
-    replaceFrom?: number
+    replaceFrom?: number,
+    retried?: Message
   ) => {
     const activeAttachment = forcedAttachment !== undefined ? forcedAttachment : attachment;
 
     if (!textInput.trim() && !activeAttachment) return;
     setIsQuickToolsOpen(false);
+
+    // Kept on a failure notice, so that its Retry re-asks this and nothing else.
+    const retryOf = (from?: number) => ({ text: textInput, attachment: activeAttachment ?? null, from });
+    const target = replaceFrom !== undefined ? messages[replaceFrom]?.timestamp : undefined;
 
     const brandChatModelId = settings.brandModel || BRAND_STUDIO_MODEL_ID;
     // Brand studio tooling is Chutes-only; chat picks the configured provider.
@@ -104,7 +109,7 @@ export const useChatSendMessage = ({
         // H5: a saved id that left the allowlist is replaced and saved once.
         if (resolved.stale) onUpdateSettings?.({ openrouterModel: activeModel });
       } catch {
-        setMessages(prev => [...prev, { role: 'system', content: 'Error: no OpenRouter models available right now — try again in a moment.' }]);
+        setMessages(prev => [...prev.filter(m => !m.isError), { role: 'system', content: 'Error: no OpenRouter models available right now — try again in a moment.', isError: true, retry: retryOf(target) }]);
         return;
       }
     }
@@ -121,7 +126,7 @@ export const useChatSendMessage = ({
       const notice = mediaKind === 'image'
         ? "This model can't see images — pick a model marked Vision."
         : `This model can't take ${mediaKind} input — pick another model.`;
-      setMessages(prev => [...prev, { role: 'system', content: `Error: ${notice}`, isError: true }]);
+      setMessages(prev => [...prev.filter(m => !m.isError), { role: 'system', content: `Error: ${notice}`, isError: true, retry: retryOf(target) }]);
       return;
     }
     // "BYO" means a key is actually saved — otherwise the request uses the server key.
@@ -159,14 +164,21 @@ export const useChatSendMessage = ({
     };
 
     const replacing = replaceFrom !== undefined;
-    const currentHistory = replacing ? messages.slice(0, replaceFrom) : messages;
+    // A fresh send supersedes previous notices, including a refused draft sent again.
+    const shown = messages.filter(m => !m.isError && m !== retried);
+    const currentHistory = replacing ? messages.slice(0, replaceFrom).filter(m => !m.isError) : shown;
 
     setMessages([...currentHistory, userMsg]);
-    setInputValue('');
-    if (forcedAttachment === undefined) clearAttachment();
+    // Retry and Edit bring their own content, so a draft in the box stays there.
+    if (forcedAttachment === undefined) {
+      setInputValue('');
+      clearAttachment();
+    }
     setIsLoading(true);
 
-    abortControllerRef.current = new AbortController();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const { signal } = controller;
 
     // Saves the question, and deletes the messages it replaces. Runs once, and only after the
     // server has taken the message, because the server charges for it and may refuse.
@@ -198,11 +210,32 @@ export const useChatSendMessage = ({
       model: activeModel
     };
 
+    let fullResponse = '';
+    let fullThinking = '';
+    const generated: MediaItem[] = [];
+    // The chat on screen may change before the stream or question write finishes.
+    const saveAnswer = async (partial: boolean) => {
+      await saveQuestion();
+      if (!isAuthenticated || !userId) return;
+      const answer: Message = {
+        ...assistantMsg,
+        content: fullResponse,
+        thinking: fullThinking || undefined,
+        media: generated.length ? generated : undefined
+      };
+      try {
+        const dbId = await supabaseService.saveMessage(answer, sessionId, userId, partial);
+        if (dbId) {
+          setMessages(prev => prev.map(m => (m.id === assistantMsg.id ? { ...m, id: dbId } : m)));
+        }
+      } catch {
+        void 0;
+      }
+    };
+
     try {
       setMessages(prev => [...prev, assistantMsg]);
 
-      let fullResponse = '';
-      let fullThinking = '';
       let answered = false;
 
       const providerKey = settings.searchProvider === 'brave'
@@ -268,6 +301,7 @@ export const useChatSendMessage = ({
         : null;
 
       const chatService = provider === 'chutes' ? chutesService : getAppOpenRouterService(settings);
+      signal.throwIfAborted();
       const stream = chatService.streamChat(
         [...currentHistory, userMsg],
         finalSystemPrompt,
@@ -276,7 +310,7 @@ export const useChatSendMessage = ({
         toolRuntime ? { executeTool: toolRuntime.executeTool } : null,
         null,
         (status) => setLoadingStatus(status),
-        abortControllerRef.current.signal,
+        signal,
         // Repeat-query cache (spec §3 lane B) is opt-in: only the normal send
         // path. Retry/edit is a deliberate re-roll that must hit the model again,
         // never the cache.
@@ -284,6 +318,7 @@ export const useChatSendMessage = ({
       );
 
       for await (const chunk of stream) {
+        signal.throwIfAborted();
         if (chunk.type === 'content' || chunk.type === 'thinking' || chunk.type === 'tool_result') {
           answered = true;
           // A Retry or Edit waits for the whole answer, because saving deletes the old messages.
@@ -314,6 +349,7 @@ export const useChatSendMessage = ({
               createdAt: Date.now(),
               sessionId
             };
+            generated.push(media);
             setMessages(prev =>
               prev.map(msg => msg.id === assistantMsg.id ? { ...msg, media: [...(msg.media || []), media] } : msg)
             );
@@ -324,54 +360,47 @@ export const useChatSendMessage = ({
             );
           }
         } else if (chunk.type === 'done') {
-          setIsLoading(false);
-          setLoadingStatus(null);
-          abortControllerRef.current = null;
           break;
         }
       }
 
+      // A cancelled reader can finish normally, without an AbortError.
+      signal.throwIfAborted();
       if (!answered) throw new Error('The model returned no answer — try again.');
-      await saveQuestion();
-
-      assistantMsg.content = fullResponse;
-      assistantMsg.thinking = fullThinking || undefined;
-
-      if (isAuthenticated && userId) {
-        try {
-          const dbId = await supabaseService.saveMessage(assistantMsg, sessionId, userId);
-          if (dbId) {
-            setMessages(prev => prev.map(m => (m.id === assistantMsg.id ? { ...m, id: dbId } : m)));
-          }
-        } catch {
-          void 0;
-        }
-      }
+      await saveAnswer(false);
     } catch (error: unknown) {
       // Our server refused before calling the model, so nothing was sent.
       const refused = error instanceof ApiRefusal;
-      const stopped = error instanceof Error && error.name === 'AbortError';
+      const stopped = signal.aborted || (error instanceof Error && error.name === 'AbortError');
+      // What arrived before a Stop or a lost connection is kept, unless a Retry or Edit still has
+      // an old answer to protect.
+      const keepPartial = !refused && Boolean(fullResponse.trim() || generated.length)
+        && !(replacing && messages.slice(replaceFrom).some(m => m.role === 'assistant' && !m.isError));
       // Put back what was there: the messages a Retry or Edit was going to replace, or the draft.
-      const restore = (refused || replacing) && !saved;
+      const restore = !keepPartial && (refused || replacing || (stopped && !!retried)) && !saved;
       // Only while this message is on screen: the user may have opened another chat.
-      const previous = (current: Message[]) => (current.some(m => m.id === userMsg.id) ? messages : current);
+      const previous = (current: Message[]) => (current.some(m => m.id === userMsg.id) ? shown : current);
       if (!restore) void saveQuestion();
-      else if (!replacing) {
+      else if (!replacing && forcedAttachment === undefined) {
         setInputValue(textInput);
-        if (forcedAttachment === undefined) setAttachment(activeAttachment);
+        setAttachment(activeAttachment);
       }
 
       if (restore && (stopped || isInsufficientCredits(error))) {
-        setMessages(previous);
+        // Keep the original retry payload until the request actually succeeds.
+        // Earlier notices come back too: one may hold the only copy of a refused edit.
+        setMessages(current => (current.some(m => m.id === userMsg.id) ? messages : current));
         if (!stopped) alert('Insufficient credits. Add more credits to continue — or add your own OpenRouter key in Settings to chat free.');
       } else if (stopped) {
         // Stop keeps what already streamed; an empty bubble is removed.
         setMessages(prev => prev.flatMap(msg => {
           if (msg.id !== assistantMsg.id) return [msg];
+          if (msg.media?.length && !fullResponse.trim()) return [msg];
           return typeof msg.content === 'string' && msg.content.trim()
             ? [{ ...msg, content: `${msg.content} [Stopped]` }]
             : [];
         }));
+        if (keepPartial) await saveAnswer(true);
       } else {
         const rawError = provider === 'chutes' || refused
           ? (error as Error).message
@@ -385,14 +414,18 @@ export const useChatSendMessage = ({
           role: 'system',
           content: `Error: ${errorText}`,
           isError: true,
+          retry: retryOf(restore ? target : userMsg.timestamp),
         };
-        setMessages(prev => [...(restore ? previous(prev) : prev.filter(m => m.id !== assistantMsg.id)), errorMsg]);
+        setMessages(prev => [...(restore ? previous(prev) : prev.filter(m => keepPartial || m.id !== assistantMsg.id)), errorMsg]);
+        if (keepPartial) await saveAnswer(true);
       }
     } finally {
       refetchCredits();
-      setIsLoading(false);
-      setLoadingStatus(null);
-      abortControllerRef.current = null;
+      if (abortControllerRef.current === controller) {
+        setIsLoading(false);
+        setLoadingStatus(null);
+        abortControllerRef.current = null;
+      }
     }
   }, [
     attachment,

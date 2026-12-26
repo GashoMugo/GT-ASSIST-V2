@@ -350,6 +350,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
+                // One answer at a time.
+                if (isLoading) return;
                 if (isAuthenticated) {
                   if (!chargesCredits || canAfford('chat', modelToCharge)) {
                     onSend(inputValue);
@@ -408,7 +410,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
               variant={isRecording ? "destructive" : "ghost"}
               size="icon"
               onClick={() => isAuthenticated ? onVoiceInput() : onRequestAuth()}
-              disabled={!isAuthenticated}
+              disabled={!isAuthenticated || (isLoading && !isRecording)}
               className={`rounded-full h-8 w-8 sm:h-9 sm:w-9 transition-all ${isRecording ? 'animate-pulse' : 'text-gray-500 hover:text-primary disabled:opacity-50'}`}
               title={isAuthenticated ? "Voice Input" : "Sign in to use voice input"}
             >

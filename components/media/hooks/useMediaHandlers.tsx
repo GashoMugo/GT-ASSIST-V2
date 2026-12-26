@@ -1,5 +1,6 @@
 import { useCallback } from 'react';
 
+import { fitForUpload, TOO_LARGE } from '../../../utils/fitForUpload';
 import { AVAILABLE_EDIT_MODELS, AVAILABLE_IMAGE_MODELS, AVAILABLE_VIDEO_MODELS, ImageAspectRatio, Ltx25AdvancedSettings, MediaItem, MuseTalkLipSyncRequest, EditMode, StylePreset } from '../../../types';
 
 import type { ChutesService } from '../../../services/chutes';
@@ -592,7 +593,7 @@ export const useMediaHandlers = ({
 
     try {
 
-      const b64 = isBase64 ? imageUrl : await convertUrlToBase64(imageUrl);
+      const b64 = await fitForUpload(isBase64 ? imageUrl : await convertUrlToBase64(imageUrl));
 
       setEditSourceImage(b64);
 
@@ -606,9 +607,8 @@ export const useMediaHandlers = ({
 
     } catch (e) {
 
-      void e;
 
-      updateGenStatus('edit', { error: "Failed to load image for editing." });
+      updateGenStatus('edit', { error: (e instanceof Error && e.message === TOO_LARGE ? TOO_LARGE : 'Failed to load image for editing.') });
 
     }
 
@@ -636,7 +636,7 @@ export const useMediaHandlers = ({
 
     try {
 
-      const b64 = isBase64 ? imageUrl : await convertUrlToBase64(imageUrl);
+      const b64 = await fitForUpload(isBase64 ? imageUrl : await convertUrlToBase64(imageUrl));
 
       setSourceImage(b64);
 
@@ -654,9 +654,8 @@ export const useMediaHandlers = ({
 
     } catch (e) {
 
-      void e;
 
-      updateGenStatus('video', { error: "Failed to load image for animation." });
+      updateGenStatus('video', { error: (e instanceof Error && e.message === TOO_LARGE ? TOO_LARGE : 'Failed to load image for animation.') });
 
     }
 
@@ -877,7 +876,7 @@ export const useMediaHandlers = ({
     let next: string;
     try {
       // The result is a blob: address that only this tab can read; the request needs the picture itself.
-      next = await convertUrlToBase64(editedImageUrl);
+      next = await fitForUpload(await convertUrlToBase64(editedImageUrl));
     } catch {
       updateGenStatus('edit', { error: 'Failed to load image for editing.' });
       return;

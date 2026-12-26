@@ -1,4 +1,5 @@
 
+import { fitForUpload, TOO_LARGE } from '../utils/fitForUpload';
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { Image, Film, Loader2, Wand2, Upload, AlertCircle, Play, Scissors, ArrowRight, Video, XCircle, Camera, X, Check, Grid, Filter, Type, FileImage, Trash2, Layers } from 'lucide-react';
 import { Button, Input, Textarea, Select, Label } from './UI';
@@ -189,6 +190,7 @@ const MediaStudio: React.FC<MediaStudioProps> = ({ settings, isAuthenticated, on
 
     const convertUrlToBase64 = async (url: string): Promise<string> => {
         const response = await fetch(url);
+        if (!response.ok) throw new Error(`Could not load the file (${response.status})`);
         const blob = await response.blob();
         return new Promise((resolve, reject) => {
             const reader = new FileReader();
@@ -344,8 +346,14 @@ const MediaStudio: React.FC<MediaStudioProps> = ({ settings, isAuthenticated, on
         if (!file) return;
 
         const reader = new FileReader();
-        reader.onload = () => {
-            setter(reader.result as string);
+        reader.onload = async () => {
+            const tab = activeTab === 'edit' ? 'edit' : 'video';
+            try {
+                setter(await fitForUpload(reader.result as string));
+                updateGenStatus(tab, { error: null });
+            } catch (error) {
+                updateGenStatus(tab, { error: (error as Error).message });
+            }
         };
         reader.readAsDataURL(file);
     };
@@ -693,14 +701,12 @@ const MediaStudio: React.FC<MediaStudioProps> = ({ settings, isAuthenticated, on
                     if (activeTab === 'edit') {
                         const url = item.url;
                         try {
-                            const response = await fetch(url);
-                            const blob = await response.blob();
-                            const reader = new FileReader();
-                            reader.onloadend = () => {
-                                setEditSourceImage(reader.result as string);
-                            };
-                            reader.readAsDataURL(blob);
-                        } catch { /* ignore */ }
+                            setEditSourceImage(await fitForUpload(await convertUrlToBase64(url)));
+                            updateGenStatus('edit', { error: null });
+                        } catch (error) {
+                            const tooLarge = (error as Error).message === TOO_LARGE;
+                            updateGenStatus('edit', { error: tooLarge ? TOO_LARGE : 'Failed to load image for editing.' });
+                        }
                     } else {
                         await transferToLipSyncFromVideo(item.url);
                     }

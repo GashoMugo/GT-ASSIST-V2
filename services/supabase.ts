@@ -1,6 +1,10 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { Message, AppSettings, ChatSession, MediaItem } from '../types';
 
+/** Saved times are UTC; a column without a time zone returns them without saying so. */
+const utcTime = (value: string): number =>
+  new Date(/(Z|[+-]\d\d(:?\d\d)?)$/i.test(value) ? value : `${value}Z`).getTime();
+
 export class SupabaseService {
   private client: SupabaseClient | null = null;
   private sessionId: string;
@@ -73,20 +77,21 @@ export class SupabaseService {
 
       if (error) {
         console.error('Supabase Get Sessions Error:', error);
-        return [];
+        // An empty list would look like "no chats yet" and start a new one.
+        throw error;
       }
 
       return data.map((row: Record<string, unknown>) => ({
         id: row.id as string,
         title: (row.title as string) || 'New Conversation',
         preview: (row.preview as string) || '',
-        updatedAt: new Date(row.updated_at as string).getTime(),
+        updatedAt: utcTime(row.updated_at as string),
         isBranch: row.is_branch as boolean,
         model: row.model as string
       }));
     } catch (err) {
       console.error('Error fetching sessions:', err);
-      return [];
+      throw err;
     }
   }
 
@@ -137,8 +142,8 @@ export class SupabaseService {
     if (!this.client) return false;
 
     try {
-      await this.client.from('messages').delete().eq('session_id', sessionId);
-      await this.client.from('media_history').delete().eq('session_id', sessionId); // Also clear media
+      const { error: messagesError } = await this.client.from('messages').delete().eq('session_id', sessionId);
+      if (messagesError) return false;
 
       const { error } = await this.client
         .from('chat_sessions')
@@ -178,17 +183,23 @@ export class SupabaseService {
 
       return data.map((row: any) => {
         let content = row.content;
-        if (typeof content === 'string' && (content.startsWith('[') || content.startsWith('{'))) {
+        // An answer is the model's own text, even when it reads like JSON.
+        if (row.role !== 'assistant' && typeof content === 'string' && (content.startsWith('[') || content.startsWith('{'))) {
           try {
             content = JSON.parse(content);
           } catch (e) { /* ignore */ }
         }
+        // Our stored partial reply, with its picture.
+        const partial = row.role === 'assistant' && content?.kind === 'partial-reply-v1'
+          && typeof content.text === 'string' ? content : null;
 
         return {
           id: row.id.toString(),
           role: row.role,
-          content: content,
-          timestamp: new Date(row.created_at).getTime(),
+          content: partial ? partial.text : content,
+          thinking: partial?.thinking,
+          media: Array.isArray(partial?.media) ? partial.media.filter(Boolean) : undefined,
+          timestamp: utcTime(row.created_at),
           model: row.model,
           audio_url: row.audio_url,
           audioUrl: row.audio_url
@@ -223,16 +234,23 @@ export class SupabaseService {
     }
   }
 
-  async saveMessage(message: Message, targetSessionId?: string, userId?: string): Promise<string | null> {
+  async saveMessage(message: Message, targetSessionId?: string, userId?: string, partial = false): Promise<string | null> {
     if (!this.client) return null;
 
     const sid = targetSessionId || this.sessionId;
     const { audioUrl, ...msgToSave } = message;
+    // A blob: address works only in the tab that made it.
+    const media = message.media?.filter((item) => !item.url?.startsWith('blob:'));
+    // An unsaved picture and no words leaves nothing to store.
+    if (partial && message.role === 'assistant' && message.media?.length && !media.length && !message.content) return null;
 
     const payload: Record<string, unknown> = {
       session_id: sid,
       role: msgToSave.role,
-      content: msgToSave.content,
+      // The repo's migration makes content JSONB; there are no thinking or media columns.
+      content: partial && message.role === 'assistant' && media?.length
+        ? { kind: 'partial-reply-v1', text: message.content, thinking: message.thinking, media }
+        : msgToSave.content,
       model: msgToSave.model || null,
       audio_url: msgToSave.audio_url || null,
       created_at: new Date().toISOString(),
@@ -427,7 +445,7 @@ export class SupabaseService {
         title: row.title as string,
         url: row.url as string,
         prompt: row.prompt as string,
-        createdAt: new Date(row.created_at as string).getTime(),
+        createdAt: utcTime(row.created_at as string),
         sessionId: row.session_id as string
       }));
     } catch (e) {
@@ -460,7 +478,7 @@ export class SupabaseService {
         title: row.title as string,
         url: row.url as string,
         prompt: row.prompt as string,
-        createdAt: new Date(row.created_at as string).getTime(),
+        createdAt: utcTime(row.created_at as string),
         sessionId: row.session_id as string
       }));
     } catch (e) {
