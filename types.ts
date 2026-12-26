@@ -31,6 +31,8 @@ export interface Message {
   media?: MediaItem[]; // Attached generated media for UI (e.g., Brand Studio tools)
   /** UI-only failure notice: never sent to a provider (stripped by toProviderMessages). */
   isError?: boolean;
+  /** What a notice's Retry button sends again. `from` is the time of the message it was to replace. */
+  retry?: { text: string; attachment: FileAttachment | null; from?: number };
 }
 
 export interface ChatSession {

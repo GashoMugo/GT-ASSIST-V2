@@ -72,44 +72,37 @@ export function useHistory() {
   const undo = useCallback((currentLayers: PhotoshopLayer[]): PhotoshopLayer[] | null => {
     const idx = historyIndexRef.current;
     if (idx < 0) return null;
-    if (idx === history.length - 1) {
-      setHistory(prev => {
-        if (prev.length === 0) return prev;
-        const snap: HistorySnapshot = {
-          id: nextSnapId(),
-          label: 'auto-save',
-          timestamp: Date.now(),
-          layers: JSON.parse(JSON.stringify(currentLayers)),
-        };
-        const next = [...prev];
-        next[next.length - 1] = snap;
-        return next;
-      });
-    }
-    const targetIdx = Math.max(0, idx - 1);
-    const target = history[targetIdx];
+    const target = history[idx];
     if (!target) return null;
-    updateIndex(targetIdx);
+    // Snapshots are taken before each change, so the screen's own state is not stored yet. Keep it for Redo.
+    if (idx === history.length - 1) {
+      const current: HistorySnapshot = {
+        id: nextSnapId(),
+        label: 'auto-save',
+        timestamp: Date.now(),
+        layers: JSON.parse(JSON.stringify(currentLayers)),
+      };
+      setHistory(prev => [...prev, current]);
+    }
+    updateIndex(idx - 1);
     return JSON.parse(JSON.stringify(target.layers));
   }, [history, updateIndex]);
 
   const redo = useCallback((): PhotoshopLayer[] | null => {
     const idx = historyIndexRef.current;
-    if (idx >= history.length - 1) return null;
-    const targetIdx = idx + 1;
-    const target = history[targetIdx];
+    const target = history[idx + 2];
     if (!target) return null;
-    updateIndex(targetIdx);
+    updateIndex(idx + 1);
     return JSON.parse(JSON.stringify(target.layers));
   }, [history, updateIndex]);
 
   const jumpToState = useCallback((targetIdx: number): PhotoshopLayer[] | null => {
     const idx = historyIndexRef.current;
     if (targetIdx < 0 || targetIdx >= history.length) return null;
-    if (targetIdx === idx) return null;
+    if (targetIdx === idx + 1) return null;
     const target = history[targetIdx];
     if (!target) return null;
-    updateIndex(targetIdx);
+    updateIndex(targetIdx - 1);
     return JSON.parse(JSON.stringify(target.layers));
   }, [history, updateIndex]);
 
@@ -137,7 +130,7 @@ export function useHistory() {
     jumpToState,
     getHistoryList,
     canUndo: historyIndex >= 0,
-    canRedo: historyIndex < history.length - 1,
+    canRedo: historyIndex < history.length - 2,
     clearHistory,
   };
 }

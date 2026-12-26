@@ -706,15 +706,15 @@ const tests = {
     assert.deepEqual(left.messages, other);
   },
 
-  'Retry stopped after its first words: they are kept and replace the old answer': async (user) => {
+  'Retry stopped after its first words restores the original answer': async (user) => {
     provider = () => waiting(chunk({ content: 'Hel' }));
     const page = chatPage(user);
     const sending = page.send('new question', null, 0);
     await waitFor(() => contents(page).includes('Hel'));
     page.stop();
     await sending;
-    assert.deepEqual(contents(page), ['new question', 'Hel']);
-    assert.deepEqual(page.steps, ['deleted after 999', 'saved user', 'saved assistant', 'balance reloaded']);
+    assert.deepEqual(page.messages, page.before);
+    assert.deepEqual(page.steps, ['balance reloaded'], 'no deletion or partial save');
   },
 
   'a refused message goes back to the input box': async (user) => {

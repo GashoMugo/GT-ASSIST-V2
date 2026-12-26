@@ -55,6 +55,10 @@ const App: React.FC = () => {
 
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [currentSessionId, setCurrentSessionId] = useState<string>('');
+  const [sessionsFailed, setSessionsFailed] = useState(false);
+  const [sessionsAttempt, setSessionsAttempt] = useState(0);
+  // Until the list has loaded, a new chat is saved only once something is said in it.
+  const listNotLoaded = useRef(false);
   const [isModelPickerOpen, setIsModelPickerOpen] = useState(false);
   const [headerChatMode, setHeaderChatMode] = useState<'chat' | 'brand'>('chat');
   const [modelPickerAnchorRect, setModelPickerAnchorRect] = useState<DOMRect | null>(null);
@@ -222,6 +226,7 @@ const App: React.FC = () => {
     const loadSessions = async () => {
       // CLEAR current view while loading to prevent mixing
       setSessions([]);
+      setSessionsFailed(false);
       let loadedSessions: ChatSession[] = [];
 
       // For authenticated users: ONLY use Supabase, NO fallbacks
@@ -231,9 +236,9 @@ const App: React.FC = () => {
           loadedSessions = testResult;
         } catch (error) {
           console.error("Failed to load sessions from Supabase:", error);
-          // Even on error, don't fallback to localStorage for auth users
-          // Just create a new session
-          createNewSessionInternal();
+          // Don't fall back to localStorage, and don't start a chat over a history that did not load.
+          listNotLoaded.current = true;
+          setSessionsFailed(true);
           return;
         }
       } else if (!isSignedIn) {
@@ -244,6 +249,7 @@ const App: React.FC = () => {
         }
       }
 
+      listNotLoaded.current = false;
       // If we have sessions, load them. If not, create a default one.
       if (loadedSessions.length > 0) {
         setSessions(loadedSessions);
@@ -255,7 +261,7 @@ const App: React.FC = () => {
       }
     };
     loadSessions();
-  }, [supabaseService, isSignedIn, userId]);
+  }, [supabaseService, isSignedIn, userId, sessionsAttempt]);
 
   // Helper to create session without triggering sidebar logic
   const createNewSessionInternal = () => {
@@ -272,7 +278,7 @@ const App: React.FC = () => {
     // Save based on authentication status
     if (isSignedIn) {
       // Authenticated: ONLY use Supabase, no fallbacks
-      if (userId && supabaseService) {
+      if (userId && supabaseService && !listNotLoaded.current) {
         supabaseService.upsertSession(newSession, userId).catch(error => {
           console.error("Failed to save session to Supabase:", error);
           // Don't fallback to localStorage for auth users
@@ -375,6 +381,7 @@ const App: React.FC = () => {
 
   const handleNewChat = () => {
     createNewSessionInternal();
+    setSessionsFailed(false);
     setCurrentView('chat');
     if (window.innerWidth < 1024) setIsSidebarOpen(false);
   };
@@ -400,10 +407,13 @@ const App: React.FC = () => {
 
       if (isSignedIn) {
         // Authenticated: ONLY use Supabase
-        try {
-          await supabaseService.deleteSession(id);
-        } catch (error) {
-          console.error("Failed to delete session from Supabase:", error);
+        const deleted = await supabaseService.deleteSession(id).catch(() => false);
+        if (!deleted) {
+          // It is still on the server, so put it back.
+          setSessions(sessions);
+          setCurrentSessionId(currentSessionId);
+          alert('Could not delete this chat. Please try again.');
+          return;
         }
       } else {
         // Guest: use localStorage
@@ -537,21 +547,34 @@ const App: React.FC = () => {
           anchorEl={modelPickerAnchorEl}
         />
 
-        <AppRoutes
-          currentView={currentView}
-          settings={settings}
-          onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
-          currentSessionId={currentSessionId}
-          updateSessionPreview={updateSessionPreview}
-          setCurrentSessionId={setCurrentSessionId}
-          setSessions={setSessions}
-          isSignedIn={Boolean(isSignedIn)}
-          userId={userId}
-          setAuthMode={setAuthMode}
-          setShowAuthModal={setShowAuthModal}
-          setActiveMediaTab={setActiveMediaTab}
-          setCurrentView={setCurrentView}
-        />
+        {sessionsFailed && currentView === 'chat' ? (
+          <div role="alert" className="flex-1 flex flex-col items-center justify-center gap-3 p-6 text-center">
+            <p className="text-sm font-medium text-gray-700 dark:text-gray-200">Your chats did not load. Nothing was changed.</p>
+            <button
+              type="button"
+              onClick={() => setSessionsAttempt(n => n + 1)}
+              className="rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-white"
+            >
+              Try again
+            </button>
+          </div>
+        ) : (
+          <AppRoutes
+            currentView={currentView}
+            settings={settings}
+            onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
+            currentSessionId={currentSessionId}
+            updateSessionPreview={updateSessionPreview}
+            setCurrentSessionId={setCurrentSessionId}
+            setSessions={setSessions}
+            isSignedIn={Boolean(isSignedIn)}
+            userId={userId}
+            setAuthMode={setAuthMode}
+            setShowAuthModal={setShowAuthModal}
+            setActiveMediaTab={setActiveMediaTab}
+            setCurrentView={setCurrentView}
+          />
+        )}
 
         {/* Mobile Navigation Moved to Top Header - No Bottom Nav Needed */}
       </div>

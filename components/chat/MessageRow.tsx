@@ -47,7 +47,7 @@ export const MessageRow: React.FC<MessageRowProps> = ({
   formatModelName,
 }) => {
   if (msg.role === 'tool') return null;
-  if (!msg.content && msg.role === 'assistant') return null;
+  if (!msg.content && !msg.media?.length && msg.role === 'assistant') return null;
 
   return (
     <div
@@ -65,7 +65,7 @@ export const MessageRow: React.FC<MessageRowProps> = ({
         </div>
       ) : null}
 
-      {msg.content && (
+      {Boolean(msg.content || msg.media?.length) && (
         <div className={`flex flex-col gap-1 flex-1 min-w-0 ${msg.role === 'user' ? 'items-end' : 'items-start'}`}>
           <div className={`flex flex-col gap-2 ${msg.role === 'user' ? 'items-end' : 'items-start'}`}>
             <div

@@ -510,10 +510,6 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({ isOp
                                         className="bg-white/50 dark:bg-slate-900/50"
                                     />
                                 </div>
-                                <p className="flex items-center gap-1.5 text-[10px] text-blue-500 font-bold uppercase tracking-wide mt-2">
-                                    <ShieldCheck className="w-3 h-3" />
-                                    Encrypted end-to-end sync active
-                                </p>
                             </div>
                         </div>
                     )}

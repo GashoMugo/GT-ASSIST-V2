@@ -1,4 +1,5 @@
 import React, { useRef } from 'react';
+import { fitForUpload, TOO_LARGE } from '../../utils/fitForUpload';
 import { FileImage, Type, Upload, Download, Video, Wand2, Loader2, Film } from 'lucide-react';
 import { Button, Textarea, Select, Label } from '../UI';
 import { AVAILABLE_VIDEO_MODELS, Ltx25AdvancedSettings } from '../../types';
@@ -42,9 +43,15 @@ export function VideoAnimatorPanel(props: {
     if (!file) return;
 
     const reader = new FileReader();
-    reader.onload = () => {
-      props.setSourceImage(reader.result as string);
+    reader.onerror = () => alert('This picture could not be read.');
+    reader.onload = async () => {
+      try {
+        props.setSourceImage(await fitForUpload(reader.result as string));
+      } catch (error) {
+        alert(error instanceof Error ? error.message : TOO_LARGE);
+      }
     };
+    e.target.value = '';
     reader.readAsDataURL(file);
   };
 

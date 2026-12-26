@@ -9,7 +9,7 @@ A next-generation AI Assistant platform featuring real-time Chat, Voice, Image G
 *   **Media Studio**:
     *   **Generator**: High-quality images (Hunyuan, Flux).
     *   **Magic Editor**: Edit images with simple text commands.
-    *   **Animator**: LTX 2.5 (i2v/t2v) + Wan Video, and Lip Sync (MuseTalk).
+    *   **Animator**: LTX 2.5 (i2v/t2v) + Wan Video.
 *   **Monetization**: Tiered subscriptions and credit packs via Paystack.
 *   **Cloud Sync**: Persist your history and media via Supabase.
 *   **Voice Engine**: STT (Whisper) and TTS (Kokoro) with 28 premium voices.
