@@ -1,4 +1,5 @@
 import React, { useCallback, useRef, useState } from 'react';
+import { LIPSYNC_ENABLED } from '../../types';
 import { ArrowRight, Camera, Download, FileImage, Film, Play, Scissors } from 'lucide-react';
 import { Button } from '../UI';
 import { downloadAsWebP, BLOG_IMAGE_PRESETS, BlogImageSize } from '../../utils/blogImageExport';
@@ -167,9 +168,11 @@ export const MediaFooterActions: React.FC<{
           <Button variant="glass" onClick={() => handleExtendVideo()}>
             <ArrowRight className="w-4 h-4 mr-2 text-green-500" /> Extend Video (Last Frame)
           </Button>
-          <Button variant="glass" onClick={handleUsePreviewVideoForLipSync}>
-            <Play className="w-4 h-4 mr-2 text-blue-500" /> Lip Sync
-          </Button>
+          {LIPSYNC_ENABLED && (
+            <Button variant="glass" onClick={handleUsePreviewVideoForLipSync}>
+              <Play className="w-4 h-4 mr-2 text-blue-500" /> Lip Sync
+            </Button>
+          )}
           <a className="w-full xs:w-auto" href={generatedVideoUrl} download={`generated-video-${Date.now()}.mp4`}>
             <Button variant="primary"><Download className="w-4 h-4 mr-2" />Download</Button>
           </a>

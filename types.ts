@@ -165,7 +165,6 @@ export const NORMAL_CHAT_APP_FEATURES_CONTEXT = `App features and how to use the
 - Media > Editor: upload an image under Image to Edit, describe the change in Edit Instruction, then click Apply Edits.
 - Media > Animator: choose Image-to-Video or Text-to-Video, add a Motion Prompt/Video Description, then click Animate Video. Clips are short; chain multiple clips if needed.
 - Media > Gallery: find past images/videos, re-download, reuse as inputs, or delete old ones.
-- MuseTalk Lipsync (Media > Animator > Lip Sync): provide a face video and an audio track, then run lipsync and review the preview.
 - LTX advanced video (Media > Animator): select the advanced engine, adjust advanced options if needed, then generate and iterate.`;
 
 export type AvailableModel = {
@@ -258,6 +257,9 @@ export interface Ltx25AdvancedSettings {
   stage_2_sigmas: number[];
   json_override: string;
 }
+
+/** Off until lip sync has a working provider. */
+export const LIPSYNC_ENABLED = false;
 
 export const AVAILABLE_LIPSYNC_MODELS = [
   { id: "musetalk", name: "Lip Sync", url: "https://chutes-musetalk.chutes.ai/generate" }
