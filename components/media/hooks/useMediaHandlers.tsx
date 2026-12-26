@@ -870,13 +870,22 @@ export const useMediaHandlers = ({
 
   // NEW: handleEditAgain — push current result to editHistory, set as new source
 
-  const handleEditAgain = useCallback(() => {
+  const handleEditAgain = useCallback(async () => {
 
     if (!editedImageUrl) return;
 
+    let next: string;
+    try {
+      // The result is a blob: address that only this tab can read; the request needs the picture itself.
+      next = await convertUrlToBase64(editedImageUrl);
+    } catch {
+      updateGenStatus('edit', { error: 'Failed to load image for editing.' });
+      return;
+    }
+
     setEditHistory((prev: string[]) => [...prev, editSourceImage || '']);
 
-    setEditSourceImage(editedImageUrl);
+    setEditSourceImage(next);
 
     setEditedImageUrl(null);
 
@@ -892,7 +901,7 @@ export const useMediaHandlers = ({
 
     setEditSourceImage, setEditedImageUrl, setEditedImageItem,
 
-    updateGenStatus, setActiveTab,
+    updateGenStatus, setActiveTab, convertUrlToBase64,
 
   ]);
 
