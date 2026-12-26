@@ -1462,11 +1462,54 @@ export const PhotoshopEditor: React.FC<PhotoshopEditorProps> = ({
     setResizeDialogOpen(false);
   }, [canvas, setCanvas, setLayers, pushSnapshot, layers]);
 
+  // Extracted export logic for reuse
+  const doExport = useCallback(async (format: 'png' | 'jpeg' | 'webp', quality: number) => {
+    const exportCanvas = document.createElement('canvas');
+    exportCanvas.width = canvas.width;
+    exportCanvas.height = canvas.height;
+    const ctx = exportCanvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    const visibleLayers = layers.filter(l => l.visible);
+    for (const layer of visibleLayers) {
+      ctx.globalAlpha = layer.opacity;
+      if (layer.dataUrl) {
+        await new Promise<void>((resolve) => {
+          const img = new Image();
+          img.onload = () => {
+            ctx.drawImage(img, layer.x, layer.y, layer.width, layer.height);
+            resolve();
+          };
+          img.onerror = () => resolve();
+          img.src = layer.dataUrl;
+        });
+      }
+    }
+
+    const mimeType = format === 'jpeg' ? 'image/jpeg' : format === 'webp' ? 'image/webp' : 'image/png';
+    const ext = format;
+    const q = format === 'png' ? undefined : quality;
+    exportCanvas.toBlob((blob) => {
+      if (!blob) return;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `photoshop-export-${Date.now()}.${ext}`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }, mimeType, q);
+  }, [canvas, layers]);
+
   // Export handler
   const handleExport = useCallback(async (format: 'png' | 'jpeg' | 'webp', quality: number) => {
     setExportDialogOpen(false);
     await doExport(format, quality);
-  }, []);
+  }, [doExport]);
 
   // Blog export handler
   const handleExportBlog = useCallback(async (size: 'og-card' | 'blog-inline' | 'original-webp') => {
@@ -1651,51 +1694,6 @@ export const PhotoshopEditor: React.FC<PhotoshopEditorProps> = ({
       console.warn('onExportToMedia not provided — cannot send to Media Studio');
     }
   }, [onExportToMedia]);
-
-  // Extracted export logic for reuse
-  const doExport = useCallback(async (format: 'png' | 'jpeg' | 'webp', quality: number) => {
-    const exportCanvas = document.createElement('canvas');
-    exportCanvas.width = canvas.width;
-    exportCanvas.height = canvas.height;
-    const ctx = exportCanvas.getContext('2d');
-    if (!ctx) return;
-
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    const visibleLayers = layers.filter(l => l.visible);
-    for (const layer of visibleLayers) {
-      ctx.globalAlpha = layer.opacity;
-      if (layer.dataUrl) {
-        await new Promise<void>((resolve) => {
-          const img = new Image();
-          img.onload = () => {
-            ctx.drawImage(img, layer.x, layer.y, layer.width, layer.height);
-            resolve();
-          };
-          img.onerror = () => resolve();
-          img.src = layer.dataUrl;
-        });
-      }
-    }
-
-    const mimeType = format === 'jpeg' ? 'image/jpeg' : format === 'webp' ? 'image/webp' : 'image/png';
-    const ext = format;
-    const q = format === 'png' ? undefined : quality;
-    exportCanvas.toBlob((blob) => {
-      if (!blob) return;
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `photoshop-export-${Date.now()}.${ext}`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-    }, mimeType, q);
-  }, [canvas, layers]);
-
-
 
   // Quick export button
   const handleDownload = useCallback(async (format: 'png' | 'jpeg' | 'webp' = 'png') => {

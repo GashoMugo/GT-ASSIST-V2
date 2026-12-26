@@ -289,7 +289,8 @@ export class KnowledgeBaseService {
                         model: EMBEDDING_MODEL,
                         input,
                     },
-                    userKey: this.chutesApiKey || undefined,
+                    // 'internal' means no key of their own: the server uses the platform key.
+                    userKey: this.chutesApiKey && this.chutesApiKey !== 'internal' ? this.chutesApiKey : undefined,
                 }),
             });
             void logModelCall({

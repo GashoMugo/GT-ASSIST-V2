@@ -2,7 +2,7 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { Image, Film, Loader2, Wand2, Upload, AlertCircle, Play, Scissors, ArrowRight, Video, XCircle, Camera, X, Check, Grid, Filter, Type, FileImage, Trash2, Layers } from 'lucide-react';
 import { Button, Input, Textarea, Select, Label } from './UI';
-import { AVAILABLE_VIDEO_MODELS, AppSettings, MediaItem, ImageAspectRatio, Ltx25AdvancedSettings } from '../types';
+import { AVAILABLE_IMAGE_MODELS, AVAILABLE_VIDEO_MODELS, AppSettings, MediaItem, ImageAspectRatio, Ltx25AdvancedSettings } from '../types';
 import { isInsufficientCredits } from '../services/apiErrors';
 import { useCredits } from '../context/CreditContext';
 import { useServices } from '../context/ServicesContext';
@@ -58,7 +58,7 @@ const MediaStudio: React.FC<MediaStudioProps> = ({ settings, isAuthenticated, on
 
     // Image Gen State
     const [imagePrompt, setImagePrompt] = useState('');
-    const [selectedImageModel, setSelectedImageModel] = useState('qwen-image-2.5-12b');
+    const [selectedImageModel, setSelectedImageModel] = useState(AVAILABLE_IMAGE_MODELS[0].id);
     const [imageAspectRatio, setImageAspectRatio] = useState<ImageAspectRatio>('1:1');
     const [generatedImageUrl, setGeneratedImageUrl] = useState<string | null>(null);
     const [generatedImageItem, setGeneratedImageItem] = useState<MediaItem | null>(null);
@@ -170,7 +170,7 @@ const MediaStudio: React.FC<MediaStudioProps> = ({ settings, isAuthenticated, on
 
     // Handle Video Mode Switching
     useEffect(() => {
-        const compatibleModels = AVAILABLE_VIDEO_MODELS.filter(m => m.type === videoMode);
+        const compatibleModels = AVAILABLE_VIDEO_MODELS.filter(m => m.type === videoMode && !m.disabled);
         if (compatibleModels.length > 0) {
             setSelectedVideoModel(compatibleModels[0].id);
         }

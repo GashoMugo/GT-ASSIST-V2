@@ -69,7 +69,7 @@ export function CreditAwareButton({
         variant="destructive"
         onClick={() => {
           // Navigate to pricing page or show upgrade modal
-          window.location.href = '/#pricing';
+          window.dispatchEvent(new CustomEvent('open-view', { detail: 'pricing' }));
         }}
         className={className}
         size={size || 'md'}

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Camera, Check, Download, Film, Maximize2, Pencil, Play, Scissors, Trash2, X } from 'lucide-react';
 import { Button } from '../UI';
-import { MediaItem } from '../../types';
+import { MediaItem, LIPSYNC_ENABLED } from '../../types';
 
 const lightboxZoomStep = 0.25;
 const clampLightboxZoom = (value: number) => Math.min(4, Math.max(1, value));
@@ -342,17 +342,19 @@ export const MediaLightbox: React.FC<{
               <Button variant="glass" className="text-white border-white/20 hover:bg-white/10" onClick={() => void handleCaptureLightboxFrame()}>
                 <Camera className="w-4 h-4 mr-2" /> Capture Frame
               </Button>
-              <Button
-                variant="glass"
-                className="text-blue-300 border-blue-500/30 hover:bg-blue-500/20"
-                onClick={() => {
-                  const url = selectedMediaItem.url;
-                  onClose();
-                  void onTransferToLipSyncFromVideo(url);
-                }}
-              >
-                <Play className="w-4 h-4 mr-2" /> Lip Sync
-              </Button>
+              {LIPSYNC_ENABLED && (
+                <Button
+                  variant="glass"
+                  className="text-blue-300 border-blue-500/30 hover:bg-blue-500/20"
+                  onClick={() => {
+                    const url = selectedMediaItem.url;
+                    onClose();
+                    void onTransferToLipSyncFromVideo(url);
+                  }}
+                >
+                  <Play className="w-4 h-4 mr-2" /> Lip Sync
+                </Button>
+              )}
               <Button variant="glass" className="text-green-300 border-green-500/30 hover:bg-green-500/20" onClick={() => {
                 const url = selectedMediaItem.url;
                 onClose();

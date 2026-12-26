@@ -33,3 +33,6 @@ jobs:
 
       - name: Build
         run: npm run build
+        env:
+          # Placeholder, not a real key. Without one the app code is left out of the build.
+          VITE_CLERK_PUBLISHABLE_KEY: pk_test_ZXhhbXBsZS5jbGVyay5hY2NvdW50cy5kZXYk
