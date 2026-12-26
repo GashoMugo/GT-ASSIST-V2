@@ -2,6 +2,7 @@ import React from 'react';
 import ChatInterface from './ChatInterface';
 import { AppSettings, ChatSession } from '../types';
 import { ErrorBoundary } from './ErrorBoundary';
+import { returnsToPricing } from '../lib/returnToPricing';
 
 const MediaStudio = React.lazy(() => import('./MediaStudio'));
 const PricingPage = React.lazy(() => import('./PricingPage').then((m) => ({ default: m.PricingPage })));
@@ -44,6 +45,10 @@ export const AppRoutes: React.FC<AppRoutesProps> = ({
     setShowAuthModal(true);
   };
 
+  React.useEffect(() => {
+    if (returnsToPricing(isSignedIn)) setCurrentView('pricing');
+  }, [isSignedIn, setCurrentView]);
+
   return (
     <main className="flex-1 w-full overflow-hidden relative z-10 px-2 sm:px-4 pb-0 md:pb-4 pt-4 sm:pt-6 flex flex-col items-center min-h-0">
       <div className="w-full flex-1 min-h-0 max-w-[1920px] mx-auto relative flex flex-col">
@@ -83,7 +88,7 @@ export const AppRoutes: React.FC<AppRoutesProps> = ({
         {currentView === 'pricing' && (
           <React.Suspense fallback={<div className="w-full flex-1 min-h-0 flex items-center justify-center text-sm text-slate-500 dark:text-slate-300">Loading…</div>}>
             <div className="w-full flex-1 min-h-0 transition-all duration-500 animate-in fade-in zoom-in-95">
-              <PricingPage onBack={() => setCurrentView('chat')} />
+              <PricingPage onBack={() => setCurrentView('chat')} onRequestAuth={requestAuth} />
             </div>
           </React.Suspense>
         )}

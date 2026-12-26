@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /* global process, console */
 /**
- * The plan buttons must stay readable: no white text on a white or brand-green fill, and no
- * fading of a disabled label. Renders the real page with stand-in account data.
+ * The pricing buttons must stay readable (no white text on a white or brand-green fill, no
+ * faded label), and must open sign-in for a visitor. Renders the real page with stand-in account data.
  *
  * Usage: node scripts/pricing_buttons_smoke.mjs
  */
@@ -15,7 +15,7 @@ import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 
 const stubs = {
-  'context/AuthContext': `export const useAuthContext = () => ({ userId: 'u', isSignedIn: true, user: null });`,
+  'context/AuthContext': `export const useAuthContext = () => ({ userId: 'u', isSignedIn: globalThis.signedIn, user: null });`,
   'context/CreditContext': `export const useCredits = () => ({ credits: 0, subscriptionTier: globalThis.tier, refetch() {} });`,
   'react-paystack': `export const usePaystackPayment = () => () => {};`,
 };
@@ -36,6 +36,14 @@ const { outputFiles } = await build({
   plugins: [{
     name: 'stubs',
     setup(b) {
+      // The real Button, with what the page gave it kept so that it can be clicked here.
+      b.onResolve({ filter: /^\.\/UI$/ }, () => ({ path: 'ui', namespace: 'recorded' }));
+      b.onLoad({ filter: /.*/, namespace: 'recorded' }, () => ({
+        resolveDir: process.cwd(),
+        contents: `import { createElement } from 'react';
+          import { Button as Real } from './components/UI';
+          export const Button = (props) => { globalThis.pressed.push(props); return createElement(Real, props); };`,
+      }));
       for (const [name, contents] of Object.entries(stubs)) {
         b.onResolve({ filter: new RegExp(`${name}$`) }, () => ({ path: name, namespace: 'stub' }));
         b.onLoad({ filter: new RegExp(`^${name}$`), namespace: 'stub' }, () => ({ contents }));
@@ -47,17 +55,25 @@ writeFileSync(join(work, 'page.mjs'), outputFiles[0].text);
 const { createElement, renderToStaticMarkup, PricingPage } = await import(pathToFileURL(join(work, 'page.mjs')));
 rmSync(work, { recursive: true, force: true });
 
-const planButtons = (tier) => {
+let asked = 0;
+const page = (tier, signedIn = true) => {
   globalThis.tier = tier;
-  const html = renderToStaticMarkup(createElement(PricingPage, { onBack() {} }));
-  return [...html.matchAll(/<button[^>]*class="([^"]*)"[^>]*>(Join [^<]+|Current Plan)<\/button>/g)]
+  globalThis.signedIn = signedIn;
+  globalThis.pressed = [];
+  const html = renderToStaticMarkup(createElement(PricingPage, { onBack() {}, onRequestAuth() { asked += 1; } }));
+  const labels = [...html.matchAll(/<button[^>]*class="([^"]*)"[^>]*>(Join [^<]+|Current Plan|Purchase Pack|Sign in to [^<]+)<\/button>/g)]
     .map(([, classes, label]) => ({ label, classes: classes.split(/\s+/) }));
+  return labels.map((button, i) => ({ ...button, props: globalThis.pressed[i] }));
 };
 
+const store = new Map();
+globalThis.sessionStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) };
+
 for (const tier of ['free', 'basic', 'plus', 'pro']) {
-  const buttons = planButtons(tier);
-  assert.equal(buttons.length, 3, `${tier}: three plan buttons`);
+  const buttons = page(tier);
+  assert.equal(buttons.length, 6, `${tier}: three packs and three plans`);
   assert.equal(buttons.filter((b) => b.label === 'Current Plan').length, tier === 'free' ? 0 : 1, `${tier}: the current plan is marked`);
+  assert.ok(!buttons.some((b) => b.label.startsWith('Sign in')), `${tier}: nobody signed in is asked to sign in`);
   for (const { label, classes } of buttons) {
     const has = (name) => classes.includes(name);
     assert.ok(!(has('bg-white') && has('text-white')), `${tier} ${label}: white text on a white fill`);
@@ -65,4 +81,27 @@ for (const tier of ['free', 'basic', 'plus', 'pro']) {
     assert.ok(!has('text-slate-400') && has('disabled:!opacity-100'), `${tier} ${label}: the label is faded`);
   }
 }
-console.log('PASS plan buttons are readable');
+
+const visitor = page('free', false);
+assert.deepEqual(visitor.map((b) => b.label), [
+  'Sign in to buy Starter', 'Sign in to buy Popular', 'Sign in to buy Power User',
+  'Sign in to join Basic', 'Sign in to join Plus', 'Sign in to join Pro',
+]);
+for (const { label, props } of visitor) {
+  assert.ok(!props.disabled, `${label}: can be clicked`);
+  const before = asked;
+  await props.onClick();
+  assert.equal(asked, before + 1, `${label}: opens sign-in`);
+}
+
+assert.equal(store.size, 1, 'the visit to Pricing is remembered');
+store.clear();
+
+const helper = await build({ entryPoints: ['lib/returnToPricing.ts'], format: 'esm', write: false, logLevel: 'error' });
+const { rememberPricing, returnsToPricing } = await import(`data:text/javascript,${encodeURIComponent(helper.outputFiles[0].text)}`);
+assert.equal(returnsToPricing(true), false, 'nothing to return to');
+rememberPricing();
+assert.equal(returnsToPricing(false), false, 'not before signing in');
+assert.equal(returnsToPricing(true), true, 'back to Pricing after signing in');
+assert.equal(returnsToPricing(true), false, 'only once');
+console.log('PASS pricing buttons are readable and open sign-in for visitors');
