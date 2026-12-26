@@ -5,13 +5,16 @@ import { useAuthContext } from '../context/AuthContext';
 import { useCredits } from '../context/CreditContext';
 import { usePaystackPayment } from 'react-paystack';
 import { PRICING_PLANS, CREDIT_PACKAGES, PAYSTACK_PUBLIC_KEY, PaystackMetadata } from '../lib/paystack';
+import { forgetPricing, rememberPricing } from '../lib/returnToPricing';
 
 interface PricingPageProps {
     onBack: () => void;
+    /** Opens the app's sign-in. */
+    onRequestAuth: () => void;
 }
 
-export const PricingPage: React.FC<PricingPageProps> = ({ onBack }) => {
-    const { userId, isSignedIn, user } = useAuthContext();
+export const PricingPage: React.FC<PricingPageProps> = ({ onBack, onRequestAuth }) => {
+    const { userId, isSignedIn, isLoaded, user } = useAuthContext();
     const { credits, subscriptionTier, refetch } = useCredits();
     const [loading, setLoading] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
@@ -100,6 +103,14 @@ export const PricingPage: React.FC<PricingPageProps> = ({ onBack }) => {
         }
     }, [config, initializePayment]);
 
+    // Leaving the page drops the intention to come back to it.
+    useEffect(() => forgetPricing, []);
+
+    const requestSignIn = () => {
+        rememberPricing();
+        onRequestAuth();
+    };
+
     const tierIcons = {
         basic: Zap,
         plus: Flame,
@@ -186,11 +197,11 @@ export const PricingPage: React.FC<PricingPageProps> = ({ onBack }) => {
                                     <div className="text-xl font-bold mb-4">KES {pkg.price}</div>
                                     <Button
                                         variant="primary"
-                                        className="w-full rounded-xl py-3 text-sm font-bold"
-                                        disabled={!isSignedIn || loading === pkg.id}
-                                        onClick={() => handleBuyCredits(pkg.id, pkg.price)}
+                                        className="w-full rounded-xl py-3 text-sm font-bold !text-slate-900 disabled:!opacity-100"
+                                        disabled={!isLoaded || loading === pkg.id}
+                                        onClick={() => (isSignedIn ? handleBuyCredits(pkg.id, pkg.price) : requestSignIn())}
                                     >
-                                        {loading === pkg.id ? 'Processing...' : 'Purchase Pack'}
+                                        {loading === pkg.id ? 'Processing...' : isSignedIn ? 'Purchase Pack' : `Sign in to buy ${pkg.name}`}
                                     </Button>
                                 </div>
                             </div>
@@ -208,7 +219,7 @@ export const PricingPage: React.FC<PricingPageProps> = ({ onBack }) => {
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
                         {PRICING_PLANS.map((plan) => {
                             const Icon = tierIcons[plan.tier as keyof typeof tierIcons] || Zap;
-                            const isCurrentPlan = subscriptionTier === plan.tier;
+                            const isCurrentPlan = isSignedIn && subscriptionTier === plan.tier;
                             const isPremium = plan.popular;
 
                             return (
@@ -251,16 +262,17 @@ export const PricingPage: React.FC<PricingPageProps> = ({ onBack }) => {
                                     </div>
 
                                     <Button
-                                        onClick={() => handleSubscribe(plan.id, plan.price)}
-                                        disabled={!isSignedIn || isCurrentPlan || loading === plan.id}
-                                        className={`w-full rounded-2xl py-6 font-bold transition-all
+                                        onClick={() => (isSignedIn ? handleSubscribe(plan.id, plan.price) : requestSignIn())}
+                                        disabled={!isLoaded || isCurrentPlan || loading === plan.id}
+                                        variant={isPremium && !isCurrentPlan ? 'primary' : 'secondary'}
+                                        className={`w-full rounded-2xl py-6 font-bold transition-all disabled:!opacity-100
                                             ${isCurrentPlan
-                                                ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 cursor-default'
+                                                ? '!bg-slate-100 dark:!bg-slate-800 cursor-default'
                                                 : isPremium
-                                                    ? 'bg-primary text-white hover:bg-primary-dark shadow-lg shadow-primary/20'
+                                                    ? 'bg-primary !text-slate-900 hover:bg-primary-dark shadow-lg shadow-primary/20'
                                                     : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-black dark:text-white hover:bg-slate-50 dark:hover:bg-slate-700'}`}
                                     >
-                                        {loading === plan.id ? 'Processing...' : isCurrentPlan ? 'Current Plan' : `Join ${plan.name}`}
+                                        {loading === plan.id ? 'Processing...' : isCurrentPlan ? 'Current Plan' : isSignedIn ? `Join ${plan.name}` : `Sign in to join ${plan.name}`}
                                     </Button>
                                 </div>
                             );

@@ -8,6 +8,7 @@
   },
   "scripts": {
     "dev": "vite",
+    "pretest:tier1": "node scripts/pricing_buttons_smoke.mjs",
     "build": "vite build && node scripts/scan-dist-secrets.mjs",
     "lint": "eslint .",
     "preview": "vite preview",
