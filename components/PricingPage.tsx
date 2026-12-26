@@ -14,7 +14,7 @@ interface PricingPageProps {
 }
 
 export const PricingPage: React.FC<PricingPageProps> = ({ onBack, onRequestAuth }) => {
-    const { userId, isSignedIn, user } = useAuthContext();
+    const { userId, isSignedIn, isLoaded, user } = useAuthContext();
     const { credits, subscriptionTier, refetch } = useCredits();
     const [loading, setLoading] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
@@ -198,7 +198,7 @@ export const PricingPage: React.FC<PricingPageProps> = ({ onBack, onRequestAuth 
                                     <Button
                                         variant="primary"
                                         className="w-full rounded-xl py-3 text-sm font-bold !text-slate-900 disabled:!opacity-100"
-                                        disabled={loading === pkg.id}
+                                        disabled={!isLoaded || loading === pkg.id}
                                         onClick={() => (isSignedIn ? handleBuyCredits(pkg.id, pkg.price) : requestSignIn())}
                                     >
                                         {loading === pkg.id ? 'Processing...' : isSignedIn ? 'Purchase Pack' : `Sign in to buy ${pkg.name}`}
@@ -263,7 +263,7 @@ export const PricingPage: React.FC<PricingPageProps> = ({ onBack, onRequestAuth 
 
                                     <Button
                                         onClick={() => (isSignedIn ? handleSubscribe(plan.id, plan.price) : requestSignIn())}
-                                        disabled={isCurrentPlan || loading === plan.id}
+                                        disabled={!isLoaded || isCurrentPlan || loading === plan.id}
                                         variant={isPremium && !isCurrentPlan ? 'primary' : 'secondary'}
                                         className={`w-full rounded-2xl py-6 font-bold transition-all disabled:!opacity-100
                                             ${isCurrentPlan

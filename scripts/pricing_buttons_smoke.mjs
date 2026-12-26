@@ -15,8 +15,9 @@ import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 
 const stubs = {
-  'context/AuthContext': `export const useAuthContext = () => ({ userId: 'u', isSignedIn: globalThis.signedIn, user: null });`,
+  'context/AuthContext': `export const useAuthContext = () => ({ userId: 'u', isSignedIn: globalThis.signedIn, isLoaded: globalThis.loaded !== false, user: null });`,
   'context/CreditContext': `export const useCredits = () => ({ credits: 0, subscriptionTier: globalThis.tier, refetch() {} });`,
+  '@clerk/clerk-react': `export const SignIn = () => null; export const SignUp = () => null;`,
   'react-paystack': `export const usePaystackPayment = () => () => {};`,
 };
 const work = mkdtempSync(join(tmpdir(), 'pricing-'));
@@ -27,6 +28,7 @@ const { outputFiles } = await build({
     contents: `
       export { createElement } from 'react';
       export { renderToStaticMarkup } from 'react-dom/server';
+      export { AuthModal } from './components/AuthModal';
       export { PricingPage } from './components/PricingPage';
     `,
   },
@@ -52,7 +54,7 @@ const { outputFiles } = await build({
   }],
 });
 writeFileSync(join(work, 'page.mjs'), outputFiles[0].text);
-const { createElement, renderToStaticMarkup, PricingPage } = await import(pathToFileURL(join(work, 'page.mjs')));
+const { createElement, renderToStaticMarkup, PricingPage, AuthModal } = await import(pathToFileURL(join(work, 'page.mjs')));
 rmSync(work, { recursive: true, force: true });
 
 let asked = 0;
@@ -104,4 +106,18 @@ rememberPricing();
 assert.equal(returnsToPricing(false), false, 'not before signing in');
 assert.equal(returnsToPricing(true), true, 'back to Pricing after signing in');
 assert.equal(returnsToPricing(true), false, 'only once');
+rememberPricing();
+let closed = false;
+const modal = AuthModal({ mode: 'signin', isOpen: true, onClose: () => { closed = true; } });
+modal.props.children[0].props.onClick();
+const dismissed = closed && !returnsToPricing(true);
+rememberPricing();
+const now = Date.now;
+Date.now = () => now() + 10 * 60_000;
+const expired = !returnsToPricing(true) && store.size === 0;
+Date.now = now;
+globalThis.loaded = false;
+const pending = page('free', false);
+const disabled = pending.length === 6 && pending.every((button) => button.props.disabled);
+assert.deepEqual({ dismissed, expired, disabled }, { dismissed: true, expired: true, disabled: true });
 console.log('PASS pricing buttons are readable and open sign-in for visitors');

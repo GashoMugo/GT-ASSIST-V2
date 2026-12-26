@@ -1,4 +1,5 @@
 import { SignIn, SignUp } from '@clerk/clerk-react';
+import { forgetPricing } from '../lib/returnToPricing';
 import { X, Sparkles } from 'lucide-react';
 
 interface AuthModalProps {
@@ -10,6 +11,11 @@ interface AuthModalProps {
 
 export function AuthModal({ mode, isOpen, onClose, onModeChange }: AuthModalProps) {
   if (!isOpen) return null;
+
+  const dismiss = () => {
+    forgetPricing();
+    onClose();
+  };
 
   const clerkAppearance = {
     layout: {
@@ -56,7 +62,7 @@ export function AuthModal({ mode, isOpen, onClose, onModeChange }: AuthModalProp
       {/* Darkened Backdrop */}
       <div
         className="absolute inset-0 bg-black/80 backdrop-blur-md"
-        onClick={onClose}
+        onClick={dismiss}
       />
 
       {/* Main Container */}
@@ -68,7 +74,7 @@ export function AuthModal({ mode, isOpen, onClose, onModeChange }: AuthModalProp
           {/* Header Section */}
           <div className="relative px-4 sm:px-8 pt-6 sm:pt-8 pb-2 text-center">
             <button
-              onClick={onClose}
+              onClick={dismiss}
               className="absolute right-4 top-4 sm:right-6 sm:top-6 p-2 rounded-full text-white/40 hover:text-white hover:bg-white/10 transition-all"
             >
               <X className="w-5 h-5" />
