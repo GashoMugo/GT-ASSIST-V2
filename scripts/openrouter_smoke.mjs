@@ -118,7 +118,11 @@ try {
   let chatResponse = () => sse('data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n');
   let modelsResponse = () =>
     new Response(JSON.stringify({ data: MODELS }), { status: 200, headers: { 'content-type': 'application/json' } });
+  // Credits have their own tests (credits_smoke.mjs). Here every charge succeeds.
+  process.env.SUPABASE_URL = 'http://database.test';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-test-key';
   globalThis.fetch = async (url, init = {}) => {
+    if (String(url).startsWith(process.env.SUPABASE_URL)) return new Response('"charged"');
     calls.push({ url: String(url), init });
     if (String(url).includes('/api/v1/models')) return modelsResponse();
     if (String(url).includes('/api/v1/key')) {

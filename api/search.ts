@@ -6,11 +6,14 @@
  * server-side environment variables (TAVILY_API_KEY / BRAVE_API_KEY, with a
  * transitional fallback to the legacy VITE_ variants).
  *
- * - POST { provider: 'tavily' | 'brave', query, maxResults?, searchDepth?, userKey? }
+ * - POST { provider: 'tavily' | 'brave', query, maxResults?, searchDepth?, userKey?, chargeId? }
  *   -> runs the search upstream and returns its JSON verbatim.
  * - GET -> capability probe: { tavily: boolean, brave: boolean } (whether a
  *   platform key exists for each provider; never exposes key material).
  * - userKey is an optional BYOK key; when absent the platform key is used.
+ * - Credits: a search on the platform key costs 1, charged here before it is sent,
+ *   unless the chat charge in chargeId covers it. A failed search is refunded here.
+ *   A BYOK search is not charged.
  * - Guards: Clerk session auth (POST) + browser-Origin allowlist + per-IP
  *   rate limiting (all inlined in this file).
  * - Every locally generated error response carries `X-Proxy-Error: 1` so the
@@ -26,6 +29,9 @@
 import { verifyToken } from '@clerk/backend';
 
 export const config = { maxDuration: 30, supportsResponseStreaming: true };
+
+/** Stop and refund before the platform kills the function at `maxDuration`. */
+const TIME_LIMIT_MS = 15_000;
 
 // ---- Request guards (INLINED on purpose: Vercel does not bundle relative
 // cross-directory imports for /api functions — a shared module fails at
@@ -44,20 +50,21 @@ const ALLOWED_ORIGINS = new Set([
  * Clerk session check.
  */
 const isProjectPreviewHost = (hostname: string): boolean =>
-  /^gashochat-[a-z0-9-]+-gashotoxics-projects\.vercel\.app$/.test(hostname) ||
-  /^gashochat-git-[a-z0-9-]+\.vercel\.app$/.test(hostname);
+  /^gashochat-[a-z0-9-]+-gashotoxics-projects\.vercel\.app$/.test(hostname);
+
+const isOwnOrigin = (origin: string): boolean => {
+  if (ALLOWED_ORIGINS.has(origin)) return true;
+  try {
+    return isProjectPreviewHost(new URL(origin).hostname);
+  } catch {
+    return false;
+  }
+};
 
 /** 403 when a browser Origin is present and not ours; null when allowed. */
 const guardOrigin = (request: Request): Response | null => {
   const origin = request.headers.get('origin');
-  if (!origin) return null;
-  if (ALLOWED_ORIGINS.has(origin)) return null;
-  try {
-    if (isProjectPreviewHost(new URL(origin).hostname)) return null;
-  } catch {
-    // fall through to reject
-  }
-  return json({ error: 'Origin not allowed' }, 403);
+  return !origin || isOwnOrigin(origin) ? null : json({ error: 'Origin not allowed' }, 403);
 };
 
 const WINDOW_MS = 60_000;
@@ -102,11 +109,11 @@ const json = (data: unknown, status = 200, headers: Record<string, string> = {})
 // scripts/api_smoke.mjs asserts the two copies match.) ----
 
 /**
- * Verify a Clerk session JWT server-side. Returns null when authenticated, or
- * the 401/503 Response to send instead. Runs BEFORE any body parsing or
- * upstream call: an anonymous request can never spend platform credits.
+ * Verify a Clerk session JWT server-side. Returns the user id, or the 401/503
+ * Response to send instead. Runs BEFORE any body parsing or upstream call: an
+ * anonymous request can never spend platform credits.
  */
-const requireSession = async (request: Request): Promise<Response | null> => {
+const requireSession = async (request: Request): Promise<string | Response> => {
   const secretKey = process.env.CLERK_SECRET_KEY;
   const jwtKey = process.env.CLERK_JWT_KEY;
   if (!secretKey && !jwtKey) {
@@ -117,8 +124,10 @@ const requireSession = async (request: Request): Promise<Response | null> => {
   const match = /^Bearer\s+(.+)$/i.exec(header.trim());
   if (!match) return json({ error: 'Authentication required' }, 401);
   try {
-    await verifyToken(match[1].trim(), { secretKey, jwtKey });
-    return null;
+    const { azp, sub } = await verifyToken(match[1].trim(), { secretKey, jwtKey });
+    // The site the token was issued to. Checked here and not with Clerk's `authorizedParties`,
+    // which takes exact addresses only: every preview deployment has a new one.
+    return azp && !isOwnOrigin(azp) ? json({ error: 'Invalid session token' }, 401) : sub;
   } catch (error) {
     const reason = (error as { reason?: string })?.reason;
     return json({ error: reason === 'token-expired' ? 'Session token expired' : 'Invalid session token' }, 401);
@@ -126,21 +135,115 @@ const requireSession = async (request: Request): Promise<Response | null> => {
 };
 // ---- End client session auth ----
 
-const resolveKey = (provider: 'tavily' | 'brave', userKey: unknown): string | undefined => {
-  if (typeof userKey === 'string' && userKey.trim().length > 0) return userKey.trim();
+// ---- Credits (INLINED on purpose — same rule as the request guards; keep this
+// block byte-identical across the three proxy handlers. scripts/credits_smoke.mjs
+// asserts the copies match.) ----
+
+/** Calls on GashoTech's keys per user per UTC day: twice the largest daily allowance (Plus, 500). */
+const DAILY_CALL_LIMIT = 1000;
+
+type Price = { action: 'chat' | 'image' | 'edit' | 'video'; amount: number; model: string };
+
+type Charge = {
+  /** Sent back as X-Charge-Id. The next calls for the same message pass it as `chargeId`. */
+  id: string;
+  /**
+   * Gives the credits back, at most once. `requestFault` means the request itself may be the
+   * cause. That never refunds an earlier call's charge, because that call did deliver.
+   */
+  refund: (requestFault?: boolean) => Promise<void>;
+};
+
+const creditRpc = async (name: string, args: Record<string, unknown>): Promise<unknown> => {
+  const url = process.env.SUPABASE_URL || process.env.VITE_APP_SUPABASE_URL || process.env.VITE_SUPABASE_URL;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !key) throw new Error('SUPABASE_SERVICE_ROLE_KEY or the Supabase URL is not set');
+  const response = await fetch(`${url}/rest/v1/rpc/${name}`, {
+    method: 'POST',
+    headers: { 'apikey': key, 'Authorization': `Bearer ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(args),
+    signal: AbortSignal.timeout(5000),
+    redirect: 'error',
+  }).catch(() => { throw new Error(`${name} got no answer`); }); // never pass on the original text: it can hold the key
+  if (!response.ok) throw new Error(`${name} answered HTTP ${response.status}`);
+  return response.json();
+};
+
+const refundCharge = async (userId: string, id: string): Promise<void> => {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await creditRpc('refund_platform_call', { p_user_id: userId, p_charge_id: id });
+      return;
+    } catch (error) {
+      if (attempt === 3) {
+        console.warn(`[credits] charge ${id} was not refunded: ${(error as Error).message}`);
+        return;
+      }
+    }
+  }
+};
+
+/** Charges the signed-in user before a provider call. A Response means the call must not be made. */
+const chargeUser = async (userId: string, price: Price, coveredBy: unknown): Promise<Charge | Response> => {
+  const parent = typeof coveredBy === 'string' && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(coveredBy) ? coveredBy : null;
+  const id = crypto.randomUUID();
+  let result: unknown;
+  try {
+    result = await creditRpc('charge_platform_call', {
+      p_user_id: userId,
+      p_charge_id: id,
+      p_action: price.action,
+      p_amount: price.amount,
+      p_model: price.model,
+      p_daily_limit: DAILY_CALL_LIMIT,
+      p_covered_by: parent,
+    });
+  } catch (error) {
+    console.warn(`[credits] charge ${id} failed: ${(error as Error).message}`);
+    await refundCharge(userId, id); // the charge may have gone through and only the answer got lost
+    return json({ error: 'Your credits could not be checked — try again in a moment.', code: 'credits_unavailable' }, 503);
+  }
+  if (result === 'insufficient') {
+    return json({ error: 'Insufficient credits. Add more credits to continue.', code: 'insufficient_credits' }, 402);
+  }
+  if (result === 'daily_limit') {
+    return json({ error: 'You have reached today\'s usage limit. It resets at midnight UTC.', code: 'daily_limit' }, 429);
+  }
+  if (result !== 'charged' && result !== 'covered') {
+    return json({ error: 'Your account is still being set up — reload the page and try again.', code: 'no_account' }, 409);
+  }
+  const covered = result === 'covered';
+  const chargeId = covered ? parent : id;
+  let refunded = false;
+  return {
+    id: chargeId,
+    refund: async (requestFault = false) => {
+      if (refunded || price.amount === 0 || (covered && requestFault)) return;
+      refunded = true;
+      await refundCharge(userId, chargeId);
+    },
+  };
+};
+
+/** Provider answers that the request itself can cause. */
+const isRequestFault = (status: number): boolean => [400, 404, 405, 413, 414, 415, 422].includes(status);
+// ---- End credits ----
+
+const platformKey = (provider: 'tavily' | 'brave'): string | undefined => {
   // Transitional fallback: same secret, legacy env name. Migrate to
   // TAVILY_API_KEY / BRAVE_API_KEY in Vercel and delete the VITE_ variants.
   if (provider === 'tavily') return process.env.TAVILY_API_KEY || process.env.VITE_TAVILY_API_KEY || undefined;
   return process.env.BRAVE_API_KEY || process.env.VITE_BRAVE_API_KEY || undefined;
 };
 
-const runTavily = async (
+const runTavily = (
   key: string,
   query: string,
   maxResults: number,
-  searchDepth: string
-): Promise<Response> => {
-  const upstream = await fetch('https://api.tavily.com/search', {
+  searchDepth: string,
+  signal: AbortSignal
+): Promise<Response> =>
+  fetch('https://api.tavily.com/search', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -153,30 +256,23 @@ const runTavily = async (
       include_domains: [],
       exclude_domains: [],
     }),
+    signal,
     redirect: 'manual',
   });
-  return new Response(upstream.body, {
-    status: upstream.status,
-    headers: { 'Content-Type': upstream.headers.get('content-type') || 'application/json' },
-  });
-};
 
-const runBrave = async (key: string, query: string, maxResults: number): Promise<Response> => {
+const runBrave = (key: string, query: string, maxResults: number, signal: AbortSignal): Promise<Response> => {
   const target = new URL('https://api.search.brave.com/res/v1/web/search');
   target.searchParams.set('q', query);
   target.searchParams.set('count', String(maxResults));
 
-  const upstream = await fetch(target, {
+  return fetch(target, {
     method: 'GET',
     headers: {
       'Accept': 'application/json',
       'X-Subscription-Token': key,
     },
+    signal,
     redirect: 'manual',
-  });
-  return new Response(upstream.body, {
-    status: upstream.status,
-    headers: { 'Content-Type': upstream.headers.get('content-type') || 'application/json' },
   });
 };
 
@@ -184,8 +280,8 @@ export function GET(request: Request): Response {
   const blocked = guardOrigin(request) ?? guardRateLimit(request, 'search', 120);
   if (blocked) return blocked;
   return json({
-    tavily: Boolean(resolveKey('tavily', undefined)),
-    brave: Boolean(resolveKey('brave', undefined)),
+    tavily: Boolean(platformKey('tavily')),
+    brave: Boolean(platformKey('brave')),
   });
 }
 
@@ -196,8 +292,8 @@ export function PUT(): Response {
 export async function POST(request: Request): Promise<Response> {
   const blocked = guardOrigin(request) ?? guardRateLimit(request, 'search', 60);
   if (blocked) return blocked;
-  const unauthed = await requireSession(request);
-  if (unauthed) return unauthed;
+  const userId = await requireSession(request);
+  if (userId instanceof Response) return userId;
 
   let payload: {
     provider?: unknown;
@@ -205,6 +301,7 @@ export async function POST(request: Request): Promise<Response> {
     maxResults?: unknown;
     searchDepth?: unknown;
     userKey?: unknown;
+    chargeId?: unknown;
   };
   try {
     payload = await request.json();
@@ -212,7 +309,7 @@ export async function POST(request: Request): Promise<Response> {
     return json({ error: 'Invalid JSON body' }, 400);
   }
 
-  const provider = payload.provider === 'tavily' || payload.provider === 'brave' ? payload.provider : null;
+  const provider = payload?.provider === 'tavily' || payload?.provider === 'brave' ? payload.provider : null;
   if (!provider) {
     return json({ error: 'Unknown search provider' }, 400);
   }
@@ -220,7 +317,8 @@ export async function POST(request: Request): Promise<Response> {
     return json({ error: 'Missing query' }, 400);
   }
 
-  const key = resolveKey(provider, payload.userKey);
+  const userKey = typeof payload.userKey === 'string' ? payload.userKey.trim() : '';
+  const key = userKey || platformKey(provider);
   if (!key) {
     return json({ error: `No ${provider} API key configured on the server` }, 503);
   }
@@ -230,14 +328,28 @@ export async function POST(request: Request): Promise<Response> {
     : 5;
   const searchDepth = payload.searchDepth === 'advanced' ? 'advanced' : 'basic';
 
+  let charge: Charge | null = null;
+  if (!userKey) {
+    const result = await chargeUser(userId, { action: 'chat', amount: 1, model: `web_search:${provider}` }, payload.chargeId);
+    if (result instanceof Response) return result;
+    charge = result;
+  }
+
   try {
-    return provider === 'tavily'
-      ? await runTavily(key, payload.query, maxResults, searchDepth)
-      : await runBrave(key, payload.query, maxResults);
-  } catch (error) {
-    if ((error as Error).name === 'AbortError') {
-      return json({ error: 'Client aborted' }, 499);
-    }
-    return json({ error: 'Search request failed' }, 502);
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(TIME_LIMIT_MS)]);
+    const upstream = provider === 'tavily'
+      ? await runTavily(key, payload.query, maxResults, searchDepth, signal)
+      : await runBrave(key, payload.query, maxResults, signal);
+    const text = await upstream.text();
+    const headers: Record<string, string> = { 'Content-Type': upstream.headers.get('content-type') || 'application/json' };
+    if (!upstream.ok) await charge?.refund(isRequestFault(upstream.status));
+    else if (charge) headers['X-Charge-Id'] = charge.id;
+    return new Response(text, { status: upstream.status, headers });
+  } catch {
+    // A cancelled search keeps the charge, because the provider is still paid.
+    if (!request.signal.aborted) await charge?.refund();
+    return request.signal.aborted
+      ? json({ error: 'Client aborted' }, 499)
+      : json({ error: 'Search request failed' }, 502);
   }
 }

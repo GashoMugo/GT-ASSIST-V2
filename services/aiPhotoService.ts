@@ -1,7 +1,7 @@
 /**
  * AI Photo Service — Wraps Chutes API for Photoshop AI operations
  * Handles image generation, editing, remove-bg, upscale, smart fill, style transfer
- * with proper credit deduction and auth gating.
+ * with auth gating. The server charges for each call.
  */
 import { ChutesService } from '../services/chutes';
 import { getCreditCost } from '../services/creditCosts';
@@ -44,7 +44,6 @@ export function getAICreditCost(action: AIPhotoAction): number {
 
 export interface AIPhotoServiceConfig {
   chutesService: ChutesService;
-  deductCredits: (type: string, model?: string) => Promise<boolean>;
   onRequestAuth?: () => void;
   isAuthenticated: boolean;
 }
@@ -58,8 +57,6 @@ export async function aiGenerateImage(
   aspectRatio: string
 ): Promise<Blob | null> {
   if (!config.isAuthenticated) { config.onRequestAuth?.(); return null; }
-  const cost = getAICreditCost('generate');
-  if (!await config.deductCredits('photoshop_ai', 'generate')) return null;
 
   return config.chutesService.generateImage({
     prompt,
@@ -78,8 +75,6 @@ export async function aiEditImage(
   prompt: string
 ): Promise<Blob | null> {
   if (!config.isAuthenticated) { config.onRequestAuth?.(); return null; }
-  const cost = getAICreditCost('edit');
-  if (!await config.deductCredits('photoshop_ai', 'edit')) return null;
 
   return config.chutesService.editImage({
     prompt,
@@ -96,8 +91,6 @@ export async function aiRemoveBackground(
   imageDataUrl: string
 ): Promise<Blob | null> {
   if (!config.isAuthenticated) { config.onRequestAuth?.(); return null; }
-  const cost = getAICreditCost('remove_bg');
-  if (!await config.deductCredits('photoshop_ai', 'remove_bg')) return null;
 
   return config.chutesService.editImageAdvanced({
     prompt: '',
@@ -116,8 +109,6 @@ export async function aiUpscaleImage(
   scale: 2 | 4
 ): Promise<Blob | null> {
   if (!config.isAuthenticated) { config.onRequestAuth?.(); return null; }
-  const cost = getAICreditCost(scale === 4 ? 'upscale_4x' : 'upscale_2x');
-  if (!await config.deductCredits('photoshop_ai', scale === 4 ? 'upscale_4x' : 'upscale_2x')) return null;
 
   const blob = await (await fetch(imageDataUrl)).blob();
   // Convert blob to file and use editImageAdvanced with upscale mode
@@ -138,8 +129,6 @@ export async function aiStyleTransfer(
   style: string
 ): Promise<Blob | null> {
   if (!config.isAuthenticated) { config.onRequestAuth?.(); return null; }
-  const cost = getAICreditCost('style_transfer');
-  if (!await config.deductCredits('photoshop_ai', 'style_transfer')) return null;
 
   return config.chutesService.editImageAdvanced({
     prompt: style,
@@ -161,8 +150,6 @@ export async function aiSmartFill(
   maskDataUrl: string
 ): Promise<Blob | null> {
   if (!config.isAuthenticated) { config.onRequestAuth?.(); return null; }
-  const cost = getAICreditCost('smart_fill');
-  if (!await config.deductCredits('photoshop_ai', 'smart_fill')) return null;
 
   return config.chutesService.editImage({
     prompt,

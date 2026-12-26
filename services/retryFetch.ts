@@ -75,8 +75,10 @@ export async function fetchWithRetry(
 
     const response = await fetch(url, { ...init, signal: effectiveSignal ?? null });
 
+    // X-Proxy-Error means our own API refused (no credits, daily limit): asking again won't help.
     const isRetryable =
-      response.status === 429 || (retryOn503 && response.status === 503);
+      response.headers.get('X-Proxy-Error') !== '1' &&
+      (response.status === 429 || (retryOn503 && response.status === 503));
 
     if (!isRetryable || attempt >= maxRetries) {
       return response;

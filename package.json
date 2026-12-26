@@ -14,8 +14,9 @@
     "typecheck": "tsc --noEmit",
     "scan:secrets": "node scripts/scan-dist-secrets.mjs",
     "test:api": "node scripts/api_smoke.mjs && node scripts/openrouter_smoke.mjs",
-    "test:tier1": "node scripts/chat_pipeline_smoke.mjs && node scripts/credit_policy_smoke.mjs && node scripts/model_call_log_smoke.mjs && node scripts/tool_validation_smoke.mjs && node scripts/query_cache_smoke.mjs",
-    "test:credits": "node scripts/credit_policy_smoke.mjs"
+    "test:tier1": "node scripts/chat_pipeline_smoke.mjs && node scripts/model_call_log_smoke.mjs && node scripts/tool_validation_smoke.mjs && node scripts/query_cache_smoke.mjs && npm run test:payments && npm run test:credits && npm run test:api",
+    "test:payments": "node scripts/payment_webhook_smoke.mjs",
+    "test:credits": "node scripts/credits_smoke.mjs"
   },
   "dependencies": {
     "@clerk/backend": "^3.35.1",
@@ -32,6 +33,7 @@
     "remark-gfm": "^4.0.1"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4",
     "@eslint/js": "^9.17.0",
     "@types/node": "^26.6.11",
     "@types/react": "^18.3.3",

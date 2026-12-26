@@ -124,7 +124,7 @@ export function VideoAnimatorPanel(props: {
             className="h-6 text-xs text-primary hover:text-primary-dark px-2 gap-1.5"
           >
             {props.isEnhancing ? <Loader2 className="w-3 h-3 animate-spin" /> : <Wand2 className="w-3 h-3" />}
-            Magic Enhance
+            Magic Enhance (1 credit)
           </Button>
         </div>
         <Textarea

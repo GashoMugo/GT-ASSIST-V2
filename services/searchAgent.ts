@@ -27,6 +27,7 @@ import { authHeaders } from './authToken';
 import { validateTavilyResponse, validateBraveResponse, formatErrors } from './toolOutputValidation';
 import { getCachedSearch, setCachedSearch } from './queryCache';
 import { getAppUserContext } from './userContext';
+import { ApiRefusal, throwIfRefused, type MessageCharge } from './apiErrors';
 
 export interface SearchContext {
     query: string;
@@ -93,8 +94,10 @@ export class SearchAgent {
      * Lane A cache (spec §3): an identical repeated query within TTL is served
      * from Supabase `query_cache` instead of re-invoking the provider —
      * observably (hit_count + model_call_log cache_hit row).
+     *
+     * `charge` is the credit charge of the message this search belongs to.
      */
-    async search(query: string): Promise<SearchContext> {
+    async search(query: string, charge: MessageCharge = {}): Promise<SearchContext> {
         const startTime = Date.now();
 
         // Step 1: Analyze query to determine strategy
@@ -127,7 +130,7 @@ export class SearchAgent {
         let error: string | undefined;
 
         try {
-            results = await this.executeSearch(optimizedQuery, strategy);
+            results = await this.executeSearch(optimizedQuery, strategy, charge);
         } catch (e) {
             error = (e as Error).message;
             console.error('Search failed:', e);
@@ -238,7 +241,7 @@ export class SearchAgent {
     /**
      * Execute search with provider fallback
      */
-    private async executeSearch(query: string, strategy: SearchStrategy): Promise<SearchResult[]> {
+    private async executeSearch(query: string, strategy: SearchStrategy, charge: MessageCharge): Promise<SearchResult[]> {
         const maxResults = strategy === 'research' ? 8 : strategy === 'quick' ? 3 : 5;
 
         // Try preferred provider first. Keys may be user-supplied (BYOK) or
@@ -246,19 +249,21 @@ export class SearchAgent {
         // availability is decided by the proxy, not by local key presence.
         try {
             if (this.config.preferredProvider === 'tavily') {
-                return await this.searchTavily(query, maxResults, strategy);
+                return await this.searchTavily(query, maxResults, strategy, charge);
             }
-            return await this.searchBrave(query, maxResults);
+            return await this.searchBrave(query, maxResults, charge);
         } catch (primaryError) {
+            // No credits or over the daily limit: the other provider would be refused too.
+            if (primaryError instanceof ApiRefusal) throw primaryError;
             console.warn(`Primary search (${this.config.preferredProvider}) failed:`, primaryError);
         }
 
         // Fallback to other provider
         try {
             if (this.config.preferredProvider === 'tavily') {
-                return await this.searchBrave(query, maxResults);
+                return await this.searchBrave(query, maxResults, charge);
             }
-            return await this.searchTavily(query, maxResults, strategy);
+            return await this.searchTavily(query, maxResults, strategy, charge);
         } catch (fallbackError) {
             console.warn('Fallback search failed:', fallbackError);
             throw new Error(`All search providers failed: ${fallbackError instanceof Error ? fallbackError.message : 'unknown error'}`);
@@ -269,7 +274,7 @@ export class SearchAgent {
      * Search using Tavily API (via the server-side /api/search proxy, which
      * injects the API key so it never reaches the browser)
      */
-    private async searchTavily(query: string, maxResults: number, strategy: SearchStrategy): Promise<SearchResult[]> {
+    private async searchTavily(query: string, maxResults: number, strategy: SearchStrategy, charge: MessageCharge): Promise<SearchResult[]> {
         const searchDepth = strategy === 'research' ? 'advanced' : 'basic';
 
         const response = await fetch('/api/search', {
@@ -284,9 +289,12 @@ export class SearchAgent {
                 searchDepth,
                 maxResults,
                 userKey: this.config.tavilyApiKey || undefined,
+                chargeId: charge.id,
             }),
         });
 
+        await throwIfRefused(response);
+        charge.id = response.headers.get('X-Charge-Id') ?? charge.id;
         if (!response.ok) {
             throw new Error(`Tavily API error: ${response.status}`);
         }
@@ -312,7 +320,7 @@ export class SearchAgent {
      * Search using Brave API (via the server-side /api/search proxy, which
      * injects the API key so it never reaches the browser)
      */
-    private async searchBrave(query: string, maxResults: number): Promise<SearchResult[]> {
+    private async searchBrave(query: string, maxResults: number, charge: MessageCharge): Promise<SearchResult[]> {
         const response = await fetch('/api/search', {
             method: 'POST',
             headers: {
@@ -324,9 +332,12 @@ export class SearchAgent {
                 query,
                 maxResults,
                 userKey: this.config.braveApiKey || undefined,
+                chargeId: charge.id,
             }),
         });
 
+        await throwIfRefused(response);
+        charge.id = response.headers.get('X-Charge-Id') ?? charge.id;
         if (!response.ok) {
             throw new Error(`Brave API error: ${response.status}`);
         }

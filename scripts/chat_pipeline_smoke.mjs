@@ -189,7 +189,11 @@ try {
     { id: 'free/vision:free', name: 'Free Vision', pricing: zero, architecture: { output_modalities: ['text'], input_modalities: ['text', 'image'] } },
     { id: 'paid/vision', name: 'Paid Vision', pricing: { prompt: '0.0001', completion: '0.0002' }, architecture: { output_modalities: ['text'], input_modalities: ['text', 'image'] } },
   ];
+  // Credits have their own tests (credits_smoke.mjs). Here every charge succeeds.
+  process.env.SUPABASE_URL = 'http://database.test';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-test-key';
   globalThis.fetch = async (url) => {
+    if (String(url).startsWith(process.env.SUPABASE_URL)) return new Response('"charged"');
     if (String(url).includes('/api/v1/models')) {
       return new Response(JSON.stringify({ data: MODELS }), { status: 200, headers: { 'content-type': 'application/json' } });
     }

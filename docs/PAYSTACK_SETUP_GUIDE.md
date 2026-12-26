@@ -3,6 +3,10 @@
 ## 1. Deploy the Webhook Function
 This is the most critical step. The webhook processes payments securely.
 
+**Before deploying**, run `supabase/migrations/server_side_payment_validation.sql` in the Supabase SQL Editor. The webhook needs the `record_paystack_event` function it creates.
+
+**Prices** are listed in `lib/paystack.ts` and again at the top of `supabase/functions/paystack-webhook/index.ts`. Change both together, then redeploy the function. `npm run test:payments` fails if they differ.
+
 ### Option A: Manual Setup (No CLI)
 1.  Go to your **Supabase Dashboard**.
 2.  Navigate to **Edge Functions** in the left sidebar.
@@ -46,4 +50,4 @@ https://<YOUR_PROJECT_ID>.supabase.co/functions/v1/paystack-webhook
 ## 5. Verify Setup
 1.  Make a test payment in the app.
 2.  Check the **Logs** in your Supabase Dashboard (under Edge Functions > paystack-webhook).
-3.  You should see "Processing credit purchase..." logs.
+3.  The payment should appear in the `paystack_event_ledger` table with status `processed`.
