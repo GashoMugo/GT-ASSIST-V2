@@ -4,6 +4,17 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # Hold ALL semver-major bumps (owner decision 2026-12-13). Bot-opened majors
+    # kept failing the Vercel preview build (ERESOLVE at npm install, or real
+    # code migrations), so they only produced red deploys. Majors land on a
+    # deliberate migration branch with build proof + preview sign-off instead.
+    # Seen failing: react family (react-paystack@6 peers cap at React 18 ->
+    # ERESOLVE), tailwindcss 4 (PostCSS plugin move + ~150 utility renames),
+    # vite 8, react-joyride 3 (lands with the React 19 migration).
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
     groups:
       minor-and-patch:
         patterns:
