@@ -74,8 +74,18 @@ Creates or updates the `users` row for the currently signed-in Clerk user.
 Security:
 - Only allowed when `p_user_id` matches the JWT `sub` claim (or when called via `service_role`).
 
+### `record_paystack_event`
+Called only by the `paystack-webhook` function, after it has checked the signature, amount, currency and plan.
+
+**Logic**: Records the event in `paystack_event_ledger` and grants the credits or plan in one transaction. Either both happen or neither does, so Paystack can safely resend an event.
+
+**Returns**: `processed`, `ignored`, `rejected`, `duplicate`, or `unmatched` (no account fits yet; the webhook answers 500 and Paystack tries again).
+
+### `end_lapsed_subscriptions`
+**Logic**: Ends a cancelled subscription when its paid period is over, and any other subscription when no renewal has arrived 3 days after it. Runs from `sync_user_profile` and `reset_daily_credits_for_user`.
+
 ### `expire_user_subscription`
-**Logic**: Triggered by webhook (`subscription.disable`). Reverts user to `free` tier and sets all credits to `0`. 
+**Logic**: Reverts user to `free` tier and sets `daily_credits` to `0`. Purchased `credits` are kept.
 **Safety**: Only affects users on a paid tier.
 
 ### `reset_daily_credits_for_user`
@@ -93,7 +103,12 @@ Security:
 ---
 
 ## 💳 Paystack Idempotency Ledger
-To prevent double-crediting on webhook retries, Paystack events are deduped into `paystack_event_ledger` before any credit/subscription mutation runs.
+Every Paystack event is stored once in `paystack_event_ledger`, by `record_paystack_event`. The `status` column says what happened to it, and `note` says why a payment was not granted. To find payments that need a person:
+
+```sql
+SELECT created_at, status, note, user_id, amount_kes, reference
+FROM paystack_event_ledger WHERE status IN ('rejected', 'unmatched') ORDER BY created_at DESC;
+```
 
 ---
 *Last Updated: January 3, 2026 | GT Assistant Engineering Audit*
