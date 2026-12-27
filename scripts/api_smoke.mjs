@@ -203,7 +203,7 @@ try {
   process.env.CHUTES_API_KEY = platformKey;
   assert.equal((await chutesMod.POST(chutesPost({ targetUrl: 'https://llm.chutes.ai/x', body: {} }, { origin: 'https://evil.example.com' }))).status, 403, 'foreign origin -> 403');
   assert.equal((await chutesMod.POST(chutesPost({ targetUrl: 'https://nope.invalid/x', body: {} }, { origin: 'https://create.gashotech.com' }))).status, 400, 'own origin passes guard (fails later on allowlist)');
-  assert.equal((await chutesMod.POST(chutesPost({ targetUrl: 'https://nope.invalid/x', body: {} }, { origin: 'https://gashochat-git-branch.vercel.app' }))).status, 400, 'preview origin passes guard');
+  assert.equal((await chutesMod.POST(chutesPost({ targetUrl: 'https://nope.invalid/x', body: {} }, { origin: 'https://gashochat-git-branch.vercel.app' }))).status, 403, 'preview origin of another account');
   assert.equal((await chutesMod.POST(chutesPost({ targetUrl: 'https://llm.chutes.ai/x', body: {} }, { origin: 'https://gashochat-git-branch-gashotoxics-projects.vercel.app' }))).status, 201, 'team preview origin passes guard');
   assert.equal((await chutesMod.POST(chutesPost({ targetUrl: 'https://llm.chutes.ai/x', body: {} }, { origin: 'https://someone-else.vercel.app' }))).status, 403, 'unrelated vercel.app origin -> 403');
   assert.equal((await chutesMod.POST(chutesPost({ targetUrl: 'https://llm.chutes.ai/x', body: {} }, { origin: 'https://gashochat-evil.vercel.app' }))).status, 403, 'lookalike vercel.app origin -> 403');

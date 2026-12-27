@@ -102,6 +102,8 @@ export const chatCharge = (
   hasUserKey = false
 ): { amount: number; label: string } => {
   if (provider === 'openrouter-byok' && hasUserKey) return { amount: 0, label: model };
+  // Ollama only ever runs on the person's own key.
+  if (provider === 'ollama-byok') return { amount: 0, label: model };
   const serverKeyed = provider === 'openrouter-free' || provider === 'openrouter-byok';
   return {
     amount: getCreditCost('chat', model),

@@ -1,6 +1,6 @@
 import React from 'react';
 import { Bot, Camera } from 'lucide-react';
-import { AppSettings, BRAND_STUDIO_MODEL_ID, DEFAULT_CHAT_PROVIDER, Message, ContentPart, getModelInfo, getModelShortName } from '../../types';
+import { AppSettings, BRAND_STUDIO_MODEL_ID, DEFAULT_CHAT_PROVIDER, DEFAULT_OLLAMA_MODEL, Message, ContentPart, getModelInfo, getModelShortName } from '../../types';
 import { MessageRow } from './MessageRow';
 
 type MessageListProps = {
@@ -20,6 +20,7 @@ type MessageListProps = {
   formatTime: (seconds: number) => string;
   onSeek: (e: React.ChangeEvent<HTMLInputElement>) => void;
   onReplay: (msg: Message) => void;
+  voiceOff: boolean;
   onRetry: (idx: number, msg: Message) => void;
   onBranch: (idx: number) => void;
   onEdit: (msg: Message, idx: number) => void;
@@ -46,6 +47,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   formatTime,
   onSeek,
   onReplay,
+  voiceOff,
   onRetry,
   onBranch,
   onEdit,
@@ -61,7 +63,9 @@ export const MessageList: React.FC<MessageListProps> = ({
     ? (settings.brandModel || BRAND_STUDIO_MODEL_ID)
     : provider === 'chutes'
       ? settings.model
-      : (settings.openrouterModel || 'OpenRouter');
+      : provider === 'ollama-byok'
+        ? (settings.ollamaModel || DEFAULT_OLLAMA_MODEL)
+        : (settings.openrouterModel || 'OpenRouter');
   const activeModelShortName = getModelShortName(activeModelId);
   const activeModelSupportsVision = provider === 'chutes' && Boolean(getModelInfo(activeModelId)?.supportsVision);
 
@@ -130,6 +134,7 @@ export const MessageList: React.FC<MessageListProps> = ({
           formatTime={formatTime}
           onSeek={onSeek}
           onReplay={onReplay}
+          voiceOff={voiceOff}
           onRetry={onRetry}
           onBranch={onBranch}
           onEdit={onEdit}

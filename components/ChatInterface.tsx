@@ -4,6 +4,7 @@ import { Send, Mic, Square, X, FileText, Globe, Check, Copy } from 'lucide-react
 import { Button } from './UI';
 import { Message, ContentPart, AppSettings, FileAttachment, ChatSession, AVAILABLE_MODELS, BRAND_STUDIO_MODEL_ID, DEFAULT_CHAT_PROVIDER } from '../types';
 import { getModelCaps } from '../services/modelCaps';
+import { platformUse } from '../services/platformUse';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { KnowledgeBaseService } from '../services/knowledgeBase';
@@ -197,7 +198,10 @@ const ChatInterface: React.FC<ChatInterfaceProps> = ({ settings, onUpdateSetting
   // Platform search keys live server-side (/api/search); probe once so the
   // toggle reflects reality without any key material reaching the client.
   const [platformSearch, setPlatformSearch] = useState<{ tavily: boolean; brave: boolean }>({ tavily: false, brave: false });
+  const { ownAiKey } = platformUse(settings, chatMode, platformSearch);
   useEffect(() => {
+    // On the person's own AI key, ours are not used, so there is nothing to ask.
+    if (ownAiKey) return;
     let cancelled = false;
     fetch('/api/search')
       .then((res) => (res.ok ? res.json() : null))
@@ -213,11 +217,10 @@ const ChatInterface: React.FC<ChatInterfaceProps> = ({ settings, onUpdateSetting
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [ownAiKey]);
 
-  // Check if search is actually available: user BYOK key or platform key
-  const canSearch = (settings.searchProvider === 'tavily' && !!(settings.tavilyApiKey || platformSearch.tavily)) ||
-    (settings.searchProvider === 'brave' && !!(settings.braveApiKey || platformSearch.brave));
+  // Search, voice and saved documents: what this chat may use.
+  const { canSearch, canUseHelpers, notice: ownKeyNotice } = platformUse(settings, chatMode, platformSearch);
   const isHoverPointer = typeof window !== 'undefined' && window.matchMedia('(hover: hover) and (pointer: fine)').matches;
 
   // Cleanup effect when sessionId changes (Stop generation/audio)
@@ -357,7 +360,7 @@ const ChatInterface: React.FC<ChatInterfaceProps> = ({ settings, onUpdateSetting
     brandToolsEnabled,
     subscriptionTier,
     isSearchEnabled: isSearchEnabled && canSearch,
-    isKnowledgeEnabled,
+    isKnowledgeEnabled: isKnowledgeEnabled && canUseHelpers,
     brandPromptText,
     knowledgeService,
     getToken,
@@ -610,6 +613,8 @@ const ChatInterface: React.FC<ChatInterfaceProps> = ({ settings, onUpdateSetting
       return;
     }
 
+    if (!canUseHelpers) return;
+
     // 3. Last Resort: Generate from API
     // If we are here, we don't have audio. We must generate it.
     const textContent = typeof msg.content === 'string' ? msg.content : '';
@@ -637,6 +642,11 @@ const ChatInterface: React.FC<ChatInterfaceProps> = ({ settings, onUpdateSetting
   };
 
   const handleVoiceInput = async () => {
+    if (!canUseHelpers) {
+      // A recording begun before the switch is dropped, not sent.
+      if (isRecording) await stopRecording().catch(() => void 0);
+      return;
+    }
     if (isRecording) {
       try {
         setIsLoading(true);
@@ -820,6 +830,7 @@ const ChatInterface: React.FC<ChatInterfaceProps> = ({ settings, onUpdateSetting
         formatTime={formatTime}
         onSeek={handleSeek}
         onReplay={handleReplay}
+        voiceOff={!canUseHelpers}
         onRetry={handleRetry}
         onBranch={handleBranch}
         onEdit={handleEdit}
@@ -836,7 +847,8 @@ const ChatInterface: React.FC<ChatInterfaceProps> = ({ settings, onUpdateSetting
         const activeProvider = chatMode === 'brand' ? 'chutes' : (settings.provider ?? DEFAULT_CHAT_PROVIDER);
         const activeModelId = chatMode === 'brand'
           ? (settings.brandModel || BRAND_STUDIO_MODEL_ID)
-          : activeProvider === 'chutes' ? settings.model : (settings.openrouterModel || '');
+          : activeProvider === 'chutes' ? settings.model
+            : activeProvider === 'ollama-byok' ? (settings.ollamaModel || '') : (settings.openrouterModel || '');
         const historyHasImages = messages.some(
           (m) => Array.isArray(m.content) && m.content.some((p) => p.type === 'image_url')
         );
@@ -860,7 +872,9 @@ const ChatInterface: React.FC<ChatInterfaceProps> = ({ settings, onUpdateSetting
         canSearch={canSearch}
         isSearchEnabled={isSearchEnabled}
         onToggleSearch={() => setIsSearchEnabled(v => !v)}
-        isKnowledgeEnabled={isKnowledgeEnabled}
+        isKnowledgeEnabled={isKnowledgeEnabled && canUseHelpers}
+        helpersOff={!canUseHelpers}
+        ownKeyNotice={ownKeyNotice}
         onToggleKnowledge={() => setIsKnowledgeEnabled(v => !v)}
         onOpenKnowledgeModal={() => setShowKnowledgeModal(true)}
         isHoverPointer={isHoverPointer}
@@ -912,7 +926,7 @@ const ChatInterface: React.FC<ChatInterfaceProps> = ({ settings, onUpdateSetting
         )
       }
       {/* Knowledge Base Modal */}
-      {showKnowledgeModal && userId && (
+      {showKnowledgeModal && userId && canUseHelpers && (
         <KnowledgeBaseModal
           isOpen={showKnowledgeModal}
           onClose={() => setShowKnowledgeModal(false)}

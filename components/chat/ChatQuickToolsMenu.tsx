@@ -18,6 +18,8 @@ type ChatQuickToolsMenuProps = {
   userId?: string | null;
   subscriptionTier: SubscriptionTier;
   isKnowledgeEnabled: boolean;
+  helpersOff: boolean;
+  ownKeyNotice: string | null;
   onToggleKnowledge: () => void;
   onOpenKnowledgeModal: () => void;
   chatMode: ChatMode;
@@ -40,6 +42,8 @@ export const ChatQuickToolsMenu: React.FC<ChatQuickToolsMenuProps> = ({
   userId,
   subscriptionTier,
   isKnowledgeEnabled,
+  helpersOff,
+  ownKeyNotice,
   onToggleKnowledge,
   onOpenKnowledgeModal,
   chatMode,
@@ -102,6 +106,7 @@ export const ChatQuickToolsMenu: React.FC<ChatQuickToolsMenuProps> = ({
           {isAuthenticated && userId && (
             <button
               type="button"
+              disabled={helpersOff}
               onClick={() => {
                 if (subscriptionTier === 'free') return;
                 onToggleKnowledge();
@@ -111,7 +116,7 @@ export const ChatQuickToolsMenu: React.FC<ChatQuickToolsMenuProps> = ({
                 if (subscriptionTier === 'free') return;
                 onOpenKnowledgeModal();
               }}
-              className={`w-full px-3 py-2 rounded-xl text-[13px] font-bold transition-colors flex items-center gap-2 ${isKnowledgeEnabled
+              className={`w-full px-3 py-2 rounded-xl text-[13px] font-bold transition-colors flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed ${isKnowledgeEnabled
                 ? 'bg-violet-500/10 text-violet-500 hover:bg-violet-500/20'
                 : subscriptionTier === 'free'
                   ? 'text-gray-300 dark:text-gray-700 cursor-not-allowed'
@@ -151,6 +156,10 @@ export const ChatQuickToolsMenu: React.FC<ChatQuickToolsMenuProps> = ({
               <span>Brand Tools</span>
               {(subscriptionTier !== 'plus' && subscriptionTier !== 'pro') && <Lock className="w-3.5 h-3.5 ml-auto text-amber-500" />}
             </button>
+          )}
+
+          {ownKeyNotice && (
+            <p className="px-3 py-1.5 text-[11px] leading-snug text-gray-600 dark:text-gray-300">{ownKeyNotice}</p>
           )}
         </div>
       </div>

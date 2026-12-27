@@ -1,12 +1,15 @@
 import { useCallback } from 'react';
-import { AppSettings, BRAND_STUDIO_MODEL_ID, DEFAULT_CHAT_PROVIDER, DEFAULT_SYSTEM_PROMPT, Message, ContentPart, MediaItem, NORMAL_CHAT_APP_FEATURES_CONTEXT, BASE_SYSTEM_CONTEXT, RESPONSE_FORMAT_CONTEXT } from '../../../types';
+import { AppSettings, BRAND_STUDIO_MODEL_ID, DEFAULT_CHAT_PROVIDER, DEFAULT_SYSTEM_PROMPT, DEFAULT_OLLAMA_MODEL, isOpenRouterProvider, Message, ContentPart, MediaItem, NORMAL_CHAT_APP_FEATURES_CONTEXT, BASE_SYSTEM_CONTEXT, RESPONSE_FORMAT_CONTEXT } from '../../../types';
 import { createBrandStudioToolRuntime } from '../../../services/brandStudioToolRuntime';
 import { KnowledgeBaseService } from '../../../services/knowledgeBase';
 import { chatCharge } from '../../../services/creditCosts';
 import { ChutesService } from '../../../services/chutes';
-import { getAppOpenRouterService, resolveOpenRouterModel, describeOpenRouterError } from '../../../services/openrouter';
+import { getAppOpenRouterService, resolveOpenRouterModel, describeOpenRouterError, freeModelChain } from '../../../services/openrouter';
 import { getModelCaps } from '../../../services/modelCaps';
 import { getOpenRouterKey } from '../../../services/openrouterKey';
+import { OllamaService, describeOllamaError } from '../../../services/ollama';
+import { getOllamaKey } from '../../../services/ollamaKey';
+import { streamWithFallback } from '../../../services/chatFallback';
 import { SupabaseService } from '../../../services/supabase';
 import { FileAttachment } from '../../../types';
 
@@ -91,6 +94,16 @@ export const useChatSendMessage = ({
     let activeModel: string;
     if (provider === 'chutes') {
       activeModel = chatMode === 'brand' ? brandChatModelId : settings.model;
+    } else if (
+      (provider === 'ollama-byok' && !getOllamaKey()) ||
+      (provider === 'openrouter-byok' && !getOpenRouterKey())
+    ) {
+      // "My own key" never falls through to ours.
+      const name = provider === 'ollama-byok' ? 'Ollama' : 'OpenRouter';
+      setMessages(prev => [...prev, { role: 'system', content: `Error: add your ${name} key in Settings first, or pick another provider.`, isError: true }]);
+      return;
+    } else if (provider === 'ollama-byok') {
+      activeModel = settings.ollamaModel || DEFAULT_OLLAMA_MODEL;
     } else {
       try {
         const resolved = await resolveOpenRouterModel(settings);
@@ -121,7 +134,7 @@ export const useChatSendMessage = ({
     // Chutes and OpenRouter Free both run on GashoTech's keys and bill the
     // normal chat cost; a BYO OpenRouter key bills nothing (F3). "BYO" means a
     // key is actually saved — otherwise the request uses the server key.
-    const byoActive = provider === 'openrouter-byok' && Boolean(getOpenRouterKey());
+    const byoActive = provider === 'ollama-byok' || (provider === 'openrouter-byok' && Boolean(getOpenRouterKey()));
     const { amount: cost, label: creditLabel } = chatCharge(provider, activeModel, byoActive);
     const charging = cost > 0;
 
@@ -271,21 +284,42 @@ export const useChatSendMessage = ({
         })
         : null;
 
-      const chatService = provider === 'chutes' ? chutesService : getAppOpenRouterService(settings);
-      const stream = chatService.streamChat(
-        [...currentHistory, userMsg],
-        finalSystemPrompt,
-        activeModel,
-        searchConfig,
-        toolRuntime ? { executeTool: toolRuntime.executeTool } : null,
-        null,
-        (status) => setLoadingStatus(status),
-        abortControllerRef.current.signal,
-        // Repeat-query cache (spec §3 lane B) is opt-in: only the normal send
-        // path. A historyOverride means retry/edit — a deliberate re-roll that
-        // must hit the model again, never the cache.
-        { cacheEligible: historyOverride === undefined }
-      );
+      const chatService = provider === 'chutes'
+        ? chutesService
+        : provider === 'ollama-byok' ? new OllamaService() : getAppOpenRouterService(settings);
+      const send = (model: string, signal: AbortSignal, onStatus: (status: string | null) => void) =>
+        chatService.streamChat(
+          [...currentHistory, userMsg],
+          finalSystemPrompt,
+          model,
+          searchConfig,
+          toolRuntime ? { executeTool: toolRuntime.executeTool } : null,
+          null,
+          onStatus,
+          signal,
+          // Repeat-query cache (spec §3 lane B) is opt-in: only the normal send
+          // path. A historyOverride means retry/edit — a deliberate re-roll that
+          // must hit the model again, never the cache.
+          { cacheEligible: historyOverride === undefined }
+        );
+      const media = mediaKind === 'image' ? 'vision' : mediaKind === 'audio' || mediaKind === 'video' ? mediaKind : undefined;
+      const stream = provider === 'chutes'
+        ? send(activeModel, abortControllerRef.current.signal, setLoadingStatus)
+        : streamWithFallback(
+          isOpenRouterProvider(provider) ? await freeModelChain(settings, activeModel, media) : [activeModel],
+          send,
+          {
+            signal: abortControllerRef.current.signal,
+            onStatus: setLoadingStatus,
+            // The bubble shows the model that really answered.
+            onSwitch: (model) => {
+              assistantMsg.model = model;
+              setMessages(prev => prev.map(msg => msg.id === assistantMsg.id ? { ...msg, model } : msg));
+            },
+            // One own-key model has nothing to hand over to, so it may take longer.
+            ...(provider === 'ollama-byok' ? { timeoutMs: 55_000 } : {}),
+          }
+        );
 
       for await (const chunk of stream) {
         if (chunk.type === 'thinking') {
@@ -355,7 +389,7 @@ export const useChatSendMessage = ({
       } else {
         const rawError = provider === 'chutes'
           ? (error as Error).message
-          : describeOpenRouterError(error, byoActive);
+          : provider === 'ollama-byok' ? describeOllamaError(error) : describeOpenRouterError(error, byoActive);
         // Any 401/403 from /api/* in the chat path is a session problem: the
         // raw text never reaches the user (F4).
         const errorText = /LLM Error: 40[13]/.test(rawError) ? 'Sign in to start chatting — it\'s free' : rawError;

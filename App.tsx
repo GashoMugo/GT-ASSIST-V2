@@ -7,8 +7,9 @@ import { Button } from './components/UI';
 import { LogoModelPicker } from './components/LogoModelPicker';
 import { AppHeader } from './components/AppHeader';
 import { AppRoutes } from './components/AppRoutes';
-import { AppSettings, BRAND_STUDIO_MODEL_ID, DEFAULT_CHAT_PROVIDER, DEFAULT_SYSTEM_PROMPT, ChatSession, getModelInfo, getModelShortName } from './types';
+import { AppSettings, BRAND_STUDIO_MODEL_ID, DEFAULT_CHAT_PROVIDER, DEFAULT_OLLAMA_MODEL, DEFAULT_SYSTEM_PROMPT, ChatSession, getModelInfo, getModelShortName } from './types';
 import { useAuthContext } from './context/AuthContext';
+import { setKeyOwner } from './services/keyOwner';
 import { useCredits } from './context/CreditContext';
 import { summarizePrompt } from './utils/stringUtils';
 import { ServicesProvider } from './context/ServicesContext';
@@ -31,6 +32,8 @@ const DEFAULT_SETTINGS: AppSettings = {
 
 const App: React.FC = () => {
   const { isSignedIn, isLoaded, userId, getToken } = useAuthContext();
+  // Set while rendering, so every child reads this person's own AI keys.
+  setKeyOwner(userId);
   const { credits, dailyCredits, subscriptionTier } = useCredits();
 
   const [supabaseAuthToken, setSupabaseAuthToken] = useState<string | null>(null);
@@ -461,8 +464,10 @@ const App: React.FC = () => {
     ? (settings.brandModel || BRAND_STUDIO_MODEL_ID)
     : headerProvider === 'chutes'
       ? settings.model
-      : (settings.openrouterModel || 'OpenRouter');
-  const headerActiveModelShortName = headerProvider === 'chutes'
+      : headerProvider === 'ollama-byok'
+        ? (settings.ollamaModel || DEFAULT_OLLAMA_MODEL)
+        : (settings.openrouterModel || 'OpenRouter');
+  const headerActiveModelShortName = headerProvider === 'chutes' || headerProvider === 'ollama-byok'
     ? getModelShortName(headerActiveModelId)
     : (settings.openrouterModel ? getModelShortName(settings.openrouterModel) : 'OpenRouter');
   const headerActiveModelSupportsVision = headerProvider === 'chutes' && Boolean(getModelInfo(headerActiveModelId)?.supportsVision);
