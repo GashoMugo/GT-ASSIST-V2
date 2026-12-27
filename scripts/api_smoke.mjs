@@ -14,7 +14,7 @@
 import assert from 'node:assert';
 import { execFileSync } from 'node:child_process';
 import { generateKeyPairSync, sign as nodeSign } from 'node:crypto';
-import { mkdtempSync, rmSync, existsSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -225,6 +225,39 @@ try {
   const chunk = await streamRes.body.getReader().read();
   assert.ok(new TextDecoder().decode(chunk.value).includes('data: chunk-1'), 'SSE chunk streams through');
   console.log('PASS chutes: SSE stream passes through');
+
+  // ---- /api/chutes: provider hosts are listed one by one
+  process.env.CHUTES_API_KEY = 'test-platform-key';
+  const sent = [];
+  globalThis.fetch = async (url, init = {}) => {
+    sent.push({ url: String(url), redirect: init.redirect });
+    return new Response(null, { status: 302, headers: { location: 'https://elsewhere.example/x' } });
+  };
+  const ask = async (targetUrl) =>
+    (await chutesMod.POST(chutesPost({ targetUrl, body: {} }, { 'x-forwarded-for': '203.0.113.77' })));
+  const hostFiles = ['types.ts', ...readdirSync(join(root, 'services')).filter((f) => f.endsWith('.ts')).map((f) => 'services/' + f)];
+  const used = [...new Set(hostFiles.flatMap((f) => readFileSync(join(root, f), 'utf8').match(/https:\/\/[a-z0-9.-]+\.chutes\.ai[^'"`\s]*/g) || []))];
+  assert.ok(used.length >= 10, 'the app addresses were found');
+  for (const url of used) assert.notEqual((await ask(url)).status, 400, `the app calls ${url}`);
+  const refused = {
+    'a host that is not listed': ['https://chutes.ai/x', 'https://other.chutes.ai/x', 'https://a.llm.chutes.ai/x'],
+    'user information': ['https://user@llm.chutes.ai/x', 'https://user:pass@llm.chutes.ai/x', 'https://@llm.chutes.ai/x', 'https://llm.chutes.ai@elsewhere.example/x'],
+    'a port': ['https://llm.chutes.ai:443/x', 'https://llm.chutes.ai:8443/x', 'https://llm.chutes.ai:/x'],
+    'upper case': ['https://LLM.chutes.ai/x', 'https://llm.Chutes.AI/x', 'HTTPS://llm.chutes.ai/x'],
+    'a trailing dot': ['https://llm.chutes.ai./x', 'https://llm.chutes.ai%2e/x'],
+    'another spelling': ['https:///llm.chutes.ai/x', ' https://llm.chutes.ai/x', 'https://llm.chu\ttes.ai/x', '//llm.chutes.ai/x'],
+  };
+  for (const [what, urls] of Object.entries(refused)) {
+    const before = sent.length;
+    for (const url of urls) assert.equal((await ask(url)).status, 400, `${what}: ${JSON.stringify(url)}`);
+    assert.equal(sent.length, before, `${what}: nothing sent`);
+  }
+  const before = sent.length;
+  const moved = await ask('https://llm.chutes.ai/v1/chat/completions');
+  assert.equal(sent.length, before + 1, 'a redirect is not followed');
+  assert.equal(sent.at(-1).redirect, 'manual');
+  assert.equal(moved.headers.get('location'), null, 'and its address is not passed on');
+  console.log('PASS chutes: listed provider hosts only; redirects are not followed');
 
   // ---- /api/search ----
   globalThis.fetch = async (url, init = {}) => {

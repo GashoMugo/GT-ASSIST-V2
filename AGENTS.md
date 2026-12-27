@@ -86,6 +86,10 @@ Default section order:
 - **Coding style:** conventional commits, tests before pushing, DOX pass after changes
 - **Photoshop Corner v2:** manual client-side editing is primary, AI is secondary
 
+## API routes
+
+- `api/chutes.ts` forwards only to the hosts in its `PROVIDER_HOSTS` list. A model on a new host needs a line there; `npm run test:api` fails when a host used in `services/` or `types.ts` is missing
+
 ## CI
 
 - .github/workflows/ci.yml runs on PRs targeting main/master and pushes to main/master: typecheck (gating), lint (gating), tier-1 smoke tests `npm run test:tier1` (gating), build + dist secret scan — stacked PRs with a non-main base queue no Actions run, so verify their battery locally
