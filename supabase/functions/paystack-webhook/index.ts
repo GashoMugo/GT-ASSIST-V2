@@ -11,7 +11,82 @@ declare const Deno: {
   };
 };
 
-console.log("Paystack Webhook Function Loaded - Unified Lifecycle v2 (Stripe-Free)");
+// Server-side price list in KES. Must match lib/paystack.ts (scripts/payment_webhook_smoke.mjs
+// checks it). Everything stays in this one file because it can be deployed by pasting it
+// into the Supabase dashboard.
+const CREDIT_PACKS = new Map([
+  ["credits_50", { credits: 50, price: 100 }],
+  ["credits_150", { credits: 150, price: 200 }],
+  ["credits_500", { credits: 500, price: 500 }],
+]);
+const PLANS = new Map([
+  ["PLN_x6kcyeqtmwqbeca", { tier: "basic", price: 1000 }],
+  ["PLN_qc1j9mcx0vv3hbf", { tier: "plus", price: 2000 }],
+  ["PLN_krcucsvyw6hucdo", { tier: "pro", price: 3000 }],
+]);
+
+type Decision = {
+  p_action: "credits" | "plan" | "link_subscription" | "cancel_subscription" | "ignored" | "rejected";
+  p_user_id?: string;
+  p_credits?: number;
+  p_tier?: string;
+  p_period_end?: string;
+  p_note?: string;
+};
+
+const readMetadata = (raw: any): any => {
+  if (typeof raw !== "string") return raw ?? {};
+  try {
+    return JSON.parse(raw) ?? {};
+  } catch {
+    return {};
+  }
+};
+
+const readDate = (raw: any): string | undefined => {
+  const date = new Date(raw ?? NaN);
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+};
+
+/** Works out what a signed event is worth. Never touches the database. */
+function decide(type: string, data: any): Decision {
+  // The plan comes from Paystack's own field. Metadata is set by the browser.
+  const planCode = typeof data.plan === "string" ? data.plan : data.plan?.plan_code;
+  const plan = PLANS.get(planCode);
+
+  if (type === "charge.success") {
+    const metadata = readMetadata(data.metadata);
+    const p_user_id = typeof metadata.userId === "string" ? metadata.userId : undefined;
+    const paid = (price: number) => data.currency === "KES" && Number.isInteger(data.amount) && data.amount >= price * 100;
+    const wrongPayment = { p_action: "rejected" as const, p_user_id, p_note: "amount or currency does not match the price list" };
+
+    // One payment buys one thing, so a plan charge never also adds a credit pack.
+    if (planCode) {
+      if (!plan) return { p_action: "rejected", p_user_id, p_note: "plan is not on the price list" };
+      return paid(plan.price) ? { p_action: "plan", p_user_id, p_tier: plan.tier } : wrongPayment;
+    }
+    if (metadata.type === "payment") {
+      if (!p_user_id) return { p_action: "rejected", p_note: "no user id on the payment" };
+      const pack = CREDIT_PACKS.get(metadata.packageId);
+      if (!pack) return { p_action: "rejected", p_user_id, p_note: "unknown credit pack" };
+      return paid(pack.price) ? { p_action: "credits", p_user_id, p_credits: pack.credits } : wrongPayment;
+    }
+    if (metadata.type === "subscription") return { p_action: "rejected", p_user_id, p_note: "no Paystack plan on the charge" };
+    if (metadata.userId || metadata.packageId || metadata.planId) return { p_action: "rejected", p_user_id, p_note: "does not say what was bought" };
+    return { p_action: "ignored", p_note: "not a purchase from this app" };
+  }
+
+  if (type === "subscription.create" || type === "subscription.disable" || type === "subscription.not_renew") {
+    if (!data.subscription_code || (planCode && !plan)) return { p_action: "ignored", p_note: "not one of our plans" };
+    return type === "subscription.create"
+      ? { p_action: "link_subscription", p_tier: plan?.tier, p_period_end: readDate(data.next_payment_date) }
+      : { p_action: "cancel_subscription", p_tier: plan?.tier };
+  }
+
+  return { p_action: "ignored" };
+}
+
+console.log("Paystack Webhook Function Loaded - Server-side validation v3");
 
 serve(async (req) => {
   try {
@@ -40,131 +115,44 @@ serve(async (req) => {
     }
 
     const event = JSON.parse(body);
+    const data = event?.data ?? {};
+    const rawEventId = data.id ?? data.subscription_code ?? data.reference ?? data.invoice_code ?? null;
+
+    // Events such as Paystack's "ping" carry nothing to record.
+    if (rawEventId === null) return new Response("ACK - Nothing to do", { status: 200 });
+
+    // 2. VALIDATE, THEN RECORD AND GRANT IN ONE DATABASE TRANSACTION
+    const decision = decide(event.event, data);
     const supabase = createClient(supabaseUrl!, supabaseServiceKey!);
+    const { data: outcome, error } = await supabase.rpc("record_paystack_event", {
+      p_event_id: `${event.event}:${String(rawEventId)}`,
+      p_event_type: event.event,
+      p_payload: event,
+      p_reference: data.reference ?? null,
+      p_amount_kes: data.currency === "KES" && typeof data.amount === "number" ? data.amount / 100 : null,
+      p_customer_code: data.customer?.customer_code ?? null,
+      p_subscription_code: data.subscription_code ?? null,
+      ...decision,
+    });
 
-    const rawEventId =
-      event?.data?.id ??
-      event?.data?.subscription_code ??
-      event?.data?.reference ??
-      event?.data?.invoice_code ??
-      null;
-
-    const paystackEventId = rawEventId ? `${event.event}:${String(rawEventId)}` : null;
-
-    if (paystackEventId) {
-      const userId = event?.data?.metadata?.userId || null;
-      const reference = event?.data?.reference || null;
-      const amountKes = typeof event?.data?.amount === 'number' ? event.data.amount / 100 : null;
-
-      const { data: ledgerInsert } = await supabase
-        .from('paystack_event_ledger')
-        .upsert(
-          {
-            paystack_event_id: paystackEventId,
-            event_type: event.event,
-            reference,
-            user_id: userId,
-            amount_kes: amountKes,
-            payload: event,
-          },
-          { onConflict: 'paystack_event_id', ignoreDuplicates: true }
-        )
-        .select('paystack_event_id');
-
-      if (!ledgerInsert || ledgerInsert.length === 0) {
-        return new Response('ACK - Duplicate', { status: 200 });
-      }
+    // Anything but 200 makes Paystack send the event again (for up to 72 hours).
+    if (error) {
+      console.error(`Database error on ${event.event} ${rawEventId}: ${error.message}`);
+      return new Response("Database error", { status: 500 });
     }
-
-    // 2. EVENT HANDLING
-    if (event.event === "charge.success") {
-      const { metadata, amount, customer, reference, plan } = event.data;
-      const userId = metadata?.userId;
-
-      if (!userId) {
-        console.log("No userId in metadata, skipping.");
-        return new Response("ACK - No User", { status: 200 });
-      }
-
-      // A. Handle Credit Packs
-      if (metadata?.type === 'payment') {
-        let credits = 0;
-        if (metadata.packageId === 'credits_50') credits = 50;
-        else if (metadata.packageId === 'credits_150') credits = 150;
-        else if (metadata.packageId === 'credits_500') credits = 500;
-        else credits = Math.floor((amount / 100) / 2);
-
-        await supabase.rpc('add_user_credits', { p_user_id: userId, p_amount: credits, p_action: 'purchase', p_purchase_id: reference });
-        console.log(`Credits Added: ${credits} to ${userId}`);
-      }
-
-      // B. Handle Subscriptions
-      if (metadata?.type === 'subscription' || plan) {
-        const planCode = plan?.plan_code || metadata?.planId || "";
-        let tier = 'free';
-        let dailyAmount = 0;
-
-        // PLAN MAPPING - Pro uses bypass, so no daily credits needed
-        if (planCode === 'PLN_x6kcyeqtmwqbeca') { tier = 'basic'; dailyAmount = 300; }
-        else if (planCode === 'PLN_qc1j9mcx0vv3hbf') { tier = 'plus'; dailyAmount = 500; }
-        else if (planCode === 'PLN_krcucsvyw6hucdo') { tier = 'pro'; dailyAmount = 0; } // Pro bypasses deduction
-        else if (planCode.includes('basic')) { tier = 'basic'; dailyAmount = 300; }
-        else if (planCode.includes('plus')) { tier = 'plus'; dailyAmount = 500; }
-        else if (planCode.includes('pro')) { tier = 'pro'; dailyAmount = 0; } // Pro bypasses deduction
-
-        if (tier !== 'free') {
-          // Update User Profile
-          await supabase.from('users').update({
-            subscription_tier: tier,
-            daily_credits: dailyAmount,
-            last_credit_reset: new Date().toISOString(),
-            paystack_customer_code: customer.customer_code, // Updated column name
-            updated_at: new Date().toISOString()
-          }).eq('id', userId);
-
-          // Update Subscription Record
-          await supabase.from('subscriptions').upsert({
-            user_id: userId,
-            paystack_subscription_code: event.data.subscription?.subscription_code || reference || 'sub_unknown', // Updated column name
-            tier: tier,
-            status: 'active',
-            price_amount: amount / 100,
-            currency: 'KES',
-            interval: 'monthly',
-            current_period_start: new Date().toISOString(),
-            current_period_end: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
-          }, { onConflict: 'paystack_subscription_code' }); // Updated constraint
-
-          console.log(`User ${userId} upgraded to ${tier} with ${dailyAmount} daily credits`);
-        }
-      }
+    if (outcome === "duplicate") return new Response("ACK - Duplicate", { status: 200 });
+    if (outcome === "rejected") {
+      console.error(`Payment not granted, ${event.event} ${rawEventId}: ${decision.p_note}`);
+      return new Response("ACK - Not granted", { status: 200 });
     }
-
-    // C. EXPIRATION HANDLING
-    else if (event.event === "subscription.disable" || event.event === "subscription.not_renew") {
-      const subCode = event.data.subscription_code;
-
-      console.log(`Subscription disabled/expired: ${subCode}`);
-
-      // 1. Find user by the subscription code (using new column name)
-      const { data: sub } = await supabase
-        .from('subscriptions')
-        .select('user_id')
-        .eq('paystack_subscription_code', subCode)
-        .single();
-
-      if (sub?.user_id) {
-        console.log(`Resetting user ${sub.user_id} to free tier...`);
-        // 2. Call the Atomic Expiration Function
-        await supabase.rpc('expire_user_subscription', { p_user_id: sub.user_id });
-      } else {
-        console.log("User not found for disabled subscription");
-      }
+    if (outcome !== "processed" && outcome !== "ignored") {
+      console.error(`No matching account yet for ${event.event} ${rawEventId}`);
+      return new Response("No matching account yet", { status: 500 });
     }
 
     return new Response(JSON.stringify({ success: true }), { status: 200 });
   } catch (err) {
     console.error("Fatal:", err.message);
-    return new Response(err.message, { status: 500 });
+    return new Response("Webhook error", { status: 500 });
   }
 });
