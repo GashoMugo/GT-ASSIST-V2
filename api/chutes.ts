@@ -8,9 +8,8 @@
  * inlines VITE_* into the client bundle; never reintroduce a VITE_ secret).
  *
  * - POST { targetUrl, body, userKey? } -> forwards a JSON POST to targetUrl.
- * - targetUrl must be https on port 443 at chutes.ai / *.chutes.ai (allowlist =
- *   SSRF guard) and upstream redirects are not followed (keeps the injected
- *   Authorization on-allowlist).
+ * - targetUrl must start with https:// and one of PROVIDER_HOSTS, written exactly
+ *   as listed. Upstream redirects are not followed.
  * - userKey is an optional BYOK key; when absent the platform key is used.
  * - The upstream response (status, content-type, body incl. SSE streams and
  *   binary blobs) is passed straight through.
@@ -99,7 +98,19 @@ const guardRateLimit = (request: Request, bucket: string, maxPerMinute = 60): Re
 };
 // ---- End request guards ----
 
-const PLATFORM_HOST = 'chutes.ai';
+/** Every provider host the app calls. A model on a new host needs a line here. */
+const PROVIDER_HOSTS = new Set([
+  'llm.chutes.ai',
+  'vonkaiser-audiodojo.chutes.ai',
+  'vonkaiser-qwen-image-2512.chutes.ai',
+  'vonkaiser-z-image-turbo.chutes.ai',
+  'vonkaiser-imageclassic.chutes.ai',
+  'vonkaiser-qwen-image-edit-2511.chutes.ai',
+  'vonkaiser-turbowani2v.chutes.ai',
+  'chutes-wan2-1-14b.chutes.ai',
+  'vonkaiser-ltx-25-video.chutes.ai',
+  'chutes-musetalk.chutes.ai',
+]);
 
 /** Error responses are marked so clients never retry the proxy itself. */
 const PROXY_ERROR_HEADERS = { 'X-Proxy-Error': '1' };
@@ -139,19 +150,9 @@ const requireSession = async (request: Request): Promise<Response | null> => {
 };
 // ---- End client session auth ----
 
-const isAllowedTarget = (raw: unknown): raw is string => {
-  if (typeof raw !== 'string' || raw.length === 0) return false;
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    return false;
-  }
-  if (url.protocol !== 'https:') return false;
-  if (url.port !== '' && url.port !== '443') return false;
-  const host = url.hostname.toLowerCase();
-  return host === PLATFORM_HOST || host.endsWith(`.${PLATFORM_HOST}`);
-};
+// Compared as written, so the address holds a listed host name and nothing else.
+const isAllowedTarget = (raw: unknown): raw is string =>
+  typeof raw === 'string' && PROVIDER_HOSTS.has(/^https:\/\/([^/?#\\]*)/.exec(raw)?.[1] ?? '');
 
 const resolveApiKey = (userKey: unknown): string | undefined => {
   if (typeof userKey === 'string' && userKey.trim().length > 0) return userKey.trim();
