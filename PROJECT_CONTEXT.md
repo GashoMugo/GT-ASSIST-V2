@@ -43,7 +43,7 @@ The app uses a **Unified Credit Model** powered by Paystack.
 *   **Adaptive Payloads**: Handles diverse GenAI model requirements (InternVL3, Qwen2.5, Flux, etc.).
 
 ### `services/supabase.ts` (Persistence)
-*   **Credits**: Uses RPC `deduct_user_credits` for atomic, JIT (Just-In-Time) balanced deduction.
+*   **Credits**: The `api/` routes charge and refund through `charge_platform_call` and `refund_platform_call`. The browser only reads the balance.
 *   **Real-time**: Subscribes to `users` table for instant credit/tier updates.
 *   **Media**: Automates the upload -> public URL -> DB insertion pipeline.
 

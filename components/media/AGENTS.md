@@ -14,6 +14,6 @@ Media generation interface where users create and edit images, videos, and anima
 
 - Main component: MediaStudio.tsx (tabs: Generate, Edit, Animate)
 - Image generation via Chutes API (vonkaiser-z-image-turbo)
-- Credit deduction per generation via deducCredits
+- The server charges and refunds each generation. The UI only reloads the balance afterwards (`refetchCredits`)
 - Photoshop editor embedded as a tab within MediaStudio
 - Video generation retry hints surface through genStatus.video.status ("retrying n/3") in the existing progress row

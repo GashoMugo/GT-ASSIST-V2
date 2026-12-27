@@ -15,4 +15,4 @@ Global state management via React Context API.
 ## Local Contracts
 
 - Contexts wrap the app at router level in AppRoutes.tsx
-- SupabaseContext provides: user, session, credits, isAuthenticated, deductCredits
+- SupabaseContext provides: user, session, credits, isAuthenticated

@@ -368,6 +368,7 @@ const ChatInterface: React.FC<ChatInterfaceProps> = ({ settings, onUpdateSetting
     messages,
     setMessages,
     attachment,
+    setAttachment,
     clearAttachment,
     setInputValue,
     setIsQuickToolsOpen,
@@ -375,7 +376,7 @@ const ChatInterface: React.FC<ChatInterfaceProps> = ({ settings, onUpdateSetting
     setLoadingStatus,
   });
 
-  const handleRetry = async (index: number, msg: Message) => {
+  const handleRetry = (index: number, msg: Message) => {
     // If retrying a USER message: We resend that message content. History is everything BEFORE this message.
     // If retrying an ASSISTANT message: We resend the LAST USER message (index-1). History is everything BEFORE the user message.
 
@@ -413,52 +414,17 @@ const ChatInterface: React.FC<ChatInterfaceProps> = ({ settings, onUpdateSetting
       }
     }
 
-    // Slice history to keep everything BEFORE the target message (user message being retried)
-    const newHistory = messages.slice(0, targetIndex);
-    setMessages(newHistory);
-
-    // Sync deletion with Supabase
-    // We want to delete the target message and everything after it
-    // The timestamp of the message at targetIndex is the cutoff
-    const cutoffMsg = messages[targetIndex];
-    if (isAuthenticated && userId) {
-      const cutoffTime = cutoffMsg?.timestamp || Date.now();
-      // AWAIT here to ensure database is in expected state before handleSendMessage re-saves
-      await supabaseService.deleteMessagesAfter(sessionId, cutoffTime - 1);
-    }
-
-    handleSendMessage(text, retryAttachment, newHistory);
+    handleSendMessage(text, retryAttachment, targetIndex);
   };
 
   const handleEdit = (msg: Message, index: number) => {
     setEditingMessage({ message: msg, index });
   };
 
-  const handleSaveEdit = async (newContent: string) => {
+  const handleSaveEdit = (newContent: string) => {
     if (!editingMessage) return;
-    const { message, index } = editingMessage;
-
-    // 1. Update the message object locally (just for the re-send logic)
-    const updatedMsg = { ...message, content: newContent };
-
-    // 2. Truncate history to BEFORE this message
-    const historyBefore = messages.slice(0, index);
-
-    // 3. Update State
-    setMessages(historyBefore);
-
-    // 4. Sync Database: Delete this message and all future ones
-    if (isAuthenticated && userId && message.timestamp) {
-      // We delete from this point forward because we are re-inserting the edited version as a new message 
-      // effectively to ensure clean timeline. 
-      // Alternatively, update the content and delete only *future* messages.
-      // For simplicity and "Resend" logic, deleting forward is safest.
-      await supabaseService.deleteMessagesAfter(sessionId, message.timestamp - 1);
-    }
-
-    // 5. Trigger Send (this will re-save the user message and generate new response)
-    // We treat the edited message as a "new" input for the AI
-    handleSendMessage(newContent, null, historyBefore);
+    // The edited text is sent as a new message in place of this one and everything after it.
+    handleSendMessage(newContent, null, editingMessage.index);
 
     setEditingMessage(null);
   };

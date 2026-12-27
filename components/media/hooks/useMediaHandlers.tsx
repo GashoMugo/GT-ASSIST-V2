@@ -4,7 +4,7 @@ import { AVAILABLE_EDIT_MODELS, AVAILABLE_IMAGE_MODELS, AVAILABLE_VIDEO_MODELS, 
 
 import type { ChutesService } from '../../../services/chutes';
 
-import { getCreditCost } from '../../../services/creditCosts';
+import { isInsufficientCredits } from '../../../services/apiErrors';
 
 
 export const useMediaHandlers = ({
@@ -17,7 +17,9 @@ export const useMediaHandlers = ({
 
   addToHistory,
 
-  deductCredits,
+  requireSignIn,
+
+  refetchCredits,
 
   startGeneration,
 
@@ -30,8 +32,6 @@ export const useMediaHandlers = ({
   imagePrompt,
 
   selectedImageModel,
-
-  customImageModelUrl,
 
   imageAspectRatio,
 
@@ -118,7 +118,9 @@ export const useMediaHandlers = ({
 
   addToHistory: (blob: Blob, type: 'image' | 'video', prompt: string) => Promise<MediaItem>;
 
-  deductCredits: (type: 'image' | 'edit' | 'video', modelOverride?: string) => Promise<boolean>;
+  requireSignIn: () => boolean;
+
+  refetchCredits: () => void;
 
   startGeneration: (type: 'image' | 'edit' | 'video') => AbortSignal;
 
@@ -131,8 +133,6 @@ export const useMediaHandlers = ({
   imagePrompt: string;
 
   selectedImageModel: string;
-
-  customImageModelUrl: string;
 
   imageAspectRatio: ImageAspectRatio;
 
@@ -212,19 +212,26 @@ export const useMediaHandlers = ({
 
 }) => {
 
+  /** Shows why a generation failed. The server has already refunded it. */
+  const reportFailure = useCallback((type: 'image' | 'edit' | 'video', err: unknown, fallback: string) => {
+
+    if (err instanceof Error && err.name === 'AbortError') return;
+
+    updateGenStatus(type, { error: (err instanceof Error && err.message) || fallback });
+
+    if (isInsufficientCredits(err)) alert('Insufficient credits. Please add more credits to continue.');
+
+  }, [updateGenStatus]);
+
+
+
   const handleImageGeneration = useCallback(async () => {
 
     if (!imagePrompt) return;
 
 
 
-    if (!await deductCredits('image')) {
-
-      alert('Insufficient credits. Please add more credits to continue.');
-
-      return;
-
-    }
+    if (!requireSignIn()) return;
 
 
 
@@ -238,37 +245,15 @@ export const useMediaHandlers = ({
 
     try {
 
-      let modelUrl = '';
-
-      let modelId: string | undefined = selectedImageModel;
-
-
-
-      if (selectedImageModel === 'custom') {
-
-        if (!customImageModelUrl) throw new Error("Please enter a custom model URL");
-
-        modelUrl = customImageModelUrl;
-
-        modelId = undefined;
-
-      } else {
-
-        const model = AVAILABLE_IMAGE_MODELS.find(m => m.id === selectedImageModel);
-
-        if (model) modelUrl = model.url;
-
-      }
-
-
+      const model = AVAILABLE_IMAGE_MODELS.find(m => m.id === selectedImageModel);
 
       const rawBlob = await chutesService.generateImage({
 
         prompt: imagePrompt,
 
-        modelUrl,
+        modelUrl: model?.url || '',
 
-        modelId,
+        modelId: selectedImageModel,
 
         aspectRatio: imageAspectRatio
 
@@ -284,21 +269,11 @@ export const useMediaHandlers = ({
 
     } catch (err: unknown) {
 
-  if (err instanceof Error) {
-      if (err.name !== 'AbortError') {
-
-        updateGenStatus('image', { error: err.message || 'Image generation failed' });
-
-        // Refund credits on failure
-
-        try { await supabaseService.refundCredits?.(userId, getCreditCost('image', selectedImageModel)); } catch { /* ignore */ }
-
-      }
-  } else {
-    console.error('Unknown error:', err);
-  }
+      reportFailure('image', err, 'Image generation failed');
 
     } finally {
+
+      refetchCredits();
 
       if (!signal.aborted) updateGenStatus('image', { isGenerating: false, progress: 100 });
 
@@ -310,9 +285,7 @@ export const useMediaHandlers = ({
 
     chutesService,
 
-    customImageModelUrl,
-
-    deductCredits,
+    requireSignIn, reportFailure, refetchCredits,
 
     imageAspectRatio,
 
@@ -338,13 +311,7 @@ export const useMediaHandlers = ({
 
 
 
-    if (!await deductCredits('edit')) {
-
-      alert('Insufficient credits. Please add more credits to continue.');
-
-      return;
-
-    }
+    if (!requireSignIn()) return;
 
 
 
@@ -382,21 +349,11 @@ export const useMediaHandlers = ({
 
     } catch (err: unknown) {
 
-  if (err instanceof Error) {
-      if (err.name !== 'AbortError') {
-
-        updateGenStatus('edit', { error: err.message || 'Edit failed' });
-
-        // Refund credits on failure
-
-        try { await supabaseService.refundCredits?.(userId, getCreditCost('edit')); } catch { /* ignore */ }
-
-      }
-  } else {
-    console.error('Unknown error:', err);
-  }
+      reportFailure('edit', err, 'Edit failed');
 
     } finally {
+
+      refetchCredits();
 
       if (!signal.aborted) updateGenStatus('edit', { isGenerating: false, progress: 100 });
 
@@ -408,7 +365,7 @@ export const useMediaHandlers = ({
 
     chutesService,
 
-    deductCredits,
+    requireSignIn, reportFailure, refetchCredits,
 
     editAspectRatio,
 
@@ -436,13 +393,7 @@ export const useMediaHandlers = ({
 
 
 
-    if (!await deductCredits('video')) {
-
-      alert('Insufficient credits. Please add more credits to continue.');
-
-      return;
-
-    }
+    if (!requireSignIn()) return;
 
 
 
@@ -502,21 +453,11 @@ export const useMediaHandlers = ({
 
     } catch (err: unknown) {
 
-  if (err instanceof Error) {
-      if (err.name !== 'AbortError') {
-
-        updateGenStatus('video', { error: err.message || 'Video generation failed' });
-
-        // Refund credits on failure
-
-        try { await supabaseService.refundCredits?.(userId, getCreditCost('video', selectedVideoModel)); } catch { /* ignore */ }
-
-      }
-  } else {
-    console.error('Unknown error:', err);
-  }
+      reportFailure('video', err, 'Video generation failed');
 
     } finally {
+
+      refetchCredits();
 
       updateGenStatus('video', { status: null });
 
@@ -530,7 +471,7 @@ export const useMediaHandlers = ({
 
     chutesService,
 
-    deductCredits,
+    requireSignIn, reportFailure, refetchCredits,
 
     ltx2KeyframeEnd,
 
@@ -567,13 +508,7 @@ export const useMediaHandlers = ({
 
 
 
-    if (!await deductCredits('video', 'musetalk')) {
-
-      alert('Insufficient credits. Please add more credits to continue.');
-
-      return;
-
-    }
+    if (!requireSignIn()) return;
 
 
 
@@ -611,21 +546,11 @@ export const useMediaHandlers = ({
 
     } catch (err: unknown) {
 
-  if (err instanceof Error) {
-      if (err.name !== 'AbortError') {
-
-        updateGenStatus('video', { error: err.message || 'Lip sync failed' });
-
-        // Refund credits on failure
-
-        try { await supabaseService.refundCredits?.(userId, getCreditCost('video', 'musetalk')); } catch { /* ignore */ }
-
-      }
-  } else {
-    console.error('Unknown error:', err);
-  }
+      reportFailure('video', err, 'Lip sync failed');
 
     } finally {
+
+      refetchCredits();
 
       if (!signal.aborted) updateGenStatus('video', { isGenerating: false, progress: 100 });
 
@@ -637,7 +562,7 @@ export const useMediaHandlers = ({
 
     chutesService,
 
-    deductCredits,
+    requireSignIn, reportFailure, refetchCredits,
 
     setGeneratedVideoItem,
 
@@ -879,13 +804,7 @@ export const useMediaHandlers = ({
 
 
 
-    if (!await deductCredits('edit', editMode === 'upscale' ? 'upscale' : 'qwen-image-edit')) {
-
-      alert('Insufficient credits. Please add more credits to continue.');
-
-      return;
-
-    }
+    if (!requireSignIn()) return;
 
 
 
@@ -927,19 +846,11 @@ export const useMediaHandlers = ({
 
     } catch (err: unknown) {
 
-  if (err instanceof Error) {
-      if (err.name !== 'AbortError') {
-
-        updateGenStatus('edit', { error: err.message || 'Edit failed' });
-
-        try { await supabaseService.refundCredits?.(userId, getCreditCost('edit', editMode === 'upscale' ? 'upscale' : 'qwen-image-edit')); } catch { /* ignore */ }
-
-      }
-  } else {
-    console.error('Unknown error:', err);
-  }
+      reportFailure('edit', err, 'Edit failed');
 
     } finally {
+
+      refetchCredits();
 
       if (!signal.aborted) updateGenStatus('edit', { isGenerating: false, progress: 100 });
 
@@ -947,7 +858,7 @@ export const useMediaHandlers = ({
 
   }, [
 
-    addToHistory, chutesService, deductCredits, editAspectRatio, editPrompt,
+    addToHistory, chutesService, requireSignIn, reportFailure, refetchCredits, editAspectRatio, editPrompt,
 
     editSourceImage, setEditedImageItem, setEditedImageUrl,
 

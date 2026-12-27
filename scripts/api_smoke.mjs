@@ -89,14 +89,20 @@ try {
 
   const platformKey = 'plat' + '-form-test-key';
   const byokKey = 'user' + '-byok-test-key';
+  // Credits have their own tests (credits_smoke.mjs). Here every charge succeeds.
+  process.env.SUPABASE_URL = 'http://database.test';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-test-key';
+  const withCredits = (provider) => async (url, init) =>
+    String(url).startsWith(process.env.SUPABASE_URL) ? new Response('"charged"') : provider(url, init);
+  const chatAnswer = JSON.stringify({ choices: [{ message: { content: 'ok' } }] });
   const calls = [];
-  globalThis.fetch = async (url, init = {}) => {
+  globalThis.fetch = withCredits(async (url, init = {}) => {
     calls.push({ url: String(url), init });
-    return new Response(JSON.stringify({ ok: true }), {
+    return new Response(chatAnswer, {
       status: 201,
       headers: { 'content-type': 'application/json' },
     });
-  };
+  });
 
   const chutesPost = (body, headers = {}) =>
     new Request('http://localhost/api/chutes', {
@@ -137,7 +143,7 @@ try {
     ['expired', mintToken({ exp: Math.floor(Date.now() / 1000) - 3600 })],
     ['not-yet-valid', mintToken({ nbf: Math.floor(Date.now() / 1000) + 3600 })],
   ]) {
-    const r = await chutesMod.POST(chutesPost({ targetUrl: 'https://llm.chutes.ai/x', body: {} }, { authorization: 'Bearer ' + token }));
+    const r = await chutesMod.POST(chutesPost({ targetUrl: 'https://llm.chutes.ai/v1/chat/completions', body: {} }, { authorization: 'Bearer ' + token }));
     assert.equal(r.status, 401, `${label} token -> 401`);
   }
   assert.equal(calls.length, beforeAuthCalls, 'no upstream call for invalid tokens');
@@ -154,7 +160,7 @@ try {
   // Misconfiguration fails closed but is distinguishable (503), not a 401 loop.
   const savedJwtKey = process.env.CLERK_JWT_KEY;
   delete process.env.CLERK_JWT_KEY;
-  const unconfigured = await chutesMod.POST(chutesPost({ targetUrl: 'https://llm.chutes.ai/x', body: {} }));
+  const unconfigured = await chutesMod.POST(chutesPost({ targetUrl: 'https://llm.chutes.ai/v1/chat/completions', body: {} }));
   assert.equal(unconfigured.status, 503, 'no auth config -> 503');
   process.env.CLERK_JWT_KEY = savedJwtKey;
   console.log('PASS auth: missing server auth config -> 503 (fail closed)');
@@ -175,7 +181,7 @@ try {
 
   delete process.env.CHUTES_API_KEY;
   process.env.VITE_CHUTES_API_KEY = platformKey;
-  const legacyRes = await chutesMod.POST(chutesPost({ targetUrl: 'https://llm.chutes.ai/x', body: {} }));
+  const legacyRes = await chutesMod.POST(chutesPost({ targetUrl: 'https://llm.chutes.ai/v1/chat/completions', body: {} }));
   assert.equal(legacyRes.status, 503, 'public VITE_ fallback must NOT resolve a key (removed 2026-10-07)');
   assert.equal(calls.length, 2, 'no upstream call via VITE_ fallback');
   delete process.env.VITE_CHUTES_API_KEY;
@@ -194,23 +200,23 @@ try {
   console.log('PASS chutes: GET -> 405, invalid payloads -> 400');
 
   const before503 = calls.length;
-  assert.equal((await chutesMod.POST(chutesPost({ targetUrl: 'https://llm.chutes.ai/x', body: {} }))).status, 503, 'missing key must 503');
+  assert.equal((await chutesMod.POST(chutesPost({ targetUrl: 'https://llm.chutes.ai/v1/chat/completions', body: {} }))).status, 503, 'missing key must 503');
   assert.equal(calls.length, before503, 'no upstream call without a key');
   console.log('PASS chutes: missing server key -> 503, no upstream call');
 
   // Origin guard: foreign browser origin rejected; ours and this project's
   // previews allowed; absent Origin (non-browser) allowed through to auth.
   process.env.CHUTES_API_KEY = platformKey;
-  assert.equal((await chutesMod.POST(chutesPost({ targetUrl: 'https://llm.chutes.ai/x', body: {} }, { origin: 'https://evil.example.com' }))).status, 403, 'foreign origin -> 403');
+  assert.equal((await chutesMod.POST(chutesPost({ targetUrl: 'https://llm.chutes.ai/v1/chat/completions', body: {} }, { origin: 'https://evil.example.com' }))).status, 403, 'foreign origin -> 403');
   assert.equal((await chutesMod.POST(chutesPost({ targetUrl: 'https://nope.invalid/x', body: {} }, { origin: 'https://create.gashotech.com' }))).status, 400, 'own origin passes guard (fails later on allowlist)');
-  assert.equal((await chutesMod.POST(chutesPost({ targetUrl: 'https://nope.invalid/x', body: {} }, { origin: 'https://gashochat-git-branch.vercel.app' }))).status, 400, 'preview origin passes guard');
-  assert.equal((await chutesMod.POST(chutesPost({ targetUrl: 'https://llm.chutes.ai/x', body: {} }, { origin: 'https://gashochat-git-branch-gashotoxics-projects.vercel.app' }))).status, 201, 'team preview origin passes guard');
-  assert.equal((await chutesMod.POST(chutesPost({ targetUrl: 'https://llm.chutes.ai/x', body: {} }, { origin: 'https://someone-else.vercel.app' }))).status, 403, 'unrelated vercel.app origin -> 403');
-  assert.equal((await chutesMod.POST(chutesPost({ targetUrl: 'https://llm.chutes.ai/x', body: {} }, { origin: 'https://gashochat-evil.vercel.app' }))).status, 403, 'lookalike vercel.app origin -> 403');
+  assert.equal((await chutesMod.POST(chutesPost({ targetUrl: 'https://nope.invalid/x', body: {} }, { origin: 'https://gashochat-git-branch.vercel.app' }))).status, 403, 'preview origin without the team suffix -> 403');
+  assert.equal((await chutesMod.POST(chutesPost({ targetUrl: 'https://llm.chutes.ai/v1/chat/completions', body: {} }, { origin: 'https://gashochat-git-branch-gashotoxics-projects.vercel.app' }))).status, 201, 'team preview origin passes guard');
+  assert.equal((await chutesMod.POST(chutesPost({ targetUrl: 'https://llm.chutes.ai/v1/chat/completions', body: {} }, { origin: 'https://someone-else.vercel.app' }))).status, 403, 'unrelated vercel.app origin -> 403');
+  assert.equal((await chutesMod.POST(chutesPost({ targetUrl: 'https://llm.chutes.ai/v1/chat/completions', body: {} }, { origin: 'https://gashochat-evil.vercel.app' }))).status, 403, 'lookalike vercel.app origin -> 403');
   console.log('PASS chutes: origin guard (foreign 403, own/preview allowed, lookalikes 403, absent allowed)');
 
   process.env.CHUTES_API_KEY = platformKey;
-  globalThis.fetch = async () => {
+  globalThis.fetch = withCredits(async () => {
     const stream = new ReadableStream({
       start(controller) {
         controller.enqueue(new TextEncoder().encode('data: chunk-1\n\n'));
@@ -219,7 +225,7 @@ try {
       },
     });
     return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
-  };
+  });
   const streamRes = await chutesMod.POST(chutesPost({ targetUrl: 'https://llm.chutes.ai/v1/chat/completions', body: { stream: true } }));
   assert.equal(streamRes.headers.get('content-type'), 'text/event-stream');
   const chunk = await streamRes.body.getReader().read();
@@ -227,13 +233,13 @@ try {
   console.log('PASS chutes: SSE stream passes through');
 
   // ---- /api/search ----
-  globalThis.fetch = async (url, init = {}) => {
+  globalThis.fetch = withCredits(async (url, init = {}) => {
     calls.push({ url: String(url), init });
     return new Response(JSON.stringify({ results: [{ title: 't', url: 'u', content: 'c' }] }), {
       status: 200,
       headers: { 'content-type': 'application/json' },
     });
-  };
+  });
   const searchCallsFrom = calls.length;
   const tavilyKey = 'plat' + 'form-tavily-key';
   const braveKey = 'plat' + 'form-brave-key';
@@ -284,13 +290,13 @@ try {
 
   // ---- Rate limiting (LAST: consumes the shared chutes bucket) ----
   process.env.CHUTES_API_KEY = platformKey;
-  globalThis.fetch = async () => new Response('{}', { status: 201, headers: { 'content-type': 'application/json' } });
+  globalThis.fetch = withCredits(async () => new Response(chatAnswer, { status: 201, headers: { 'content-type': 'application/json' } }));
   let saw429 = false;
   for (let i = 0; i < 80; i += 1) {
-    const r = await chutesMod.POST(chutesPost({ targetUrl: 'https://llm.chutes.ai/x', body: {} }));
+    const r = await chutesMod.POST(chutesPost({ targetUrl: 'https://llm.chutes.ai/v1/chat/completions', body: {} }));
     if (r.status === 429) {
       saw429 = true;
-      const retry = await chutesMod.POST(chutesPost({ targetUrl: 'https://llm.chutes.ai/x', body: {} }));
+      const retry = await chutesMod.POST(chutesPost({ targetUrl: 'https://llm.chutes.ai/v1/chat/completions', body: {} }));
       assert.equal(retry.status, 429, 'rate limit must hold inside the window');
       break;
     }

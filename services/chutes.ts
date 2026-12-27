@@ -8,6 +8,7 @@ import { logModelCall, type ModelCallMode } from './modelCallLog';
 import { getCachedChat, setCachedChat } from './queryCache';
 import { getAppUserContext } from './userContext';
 import { getModelCaps, toProviderMessages, trimToContext } from './modelCaps';
+import { throwIfRefused, type MessageCharge } from './apiErrors';
 
 const BASE_LLM_URL = 'https://llm.chutes.ai/v1/chat/completions';
 const BASE_TTS_URL = 'https://vonkaiser-audiodojo.chutes.ai/speak';
@@ -89,6 +90,7 @@ export class ChutesService {
     const started = Date.now();
     try {
       const response = await exec();
+      await throwIfRefused(response);
       void logModelCall({
         ...call,
         latency_ms: Date.now() - started,
@@ -107,13 +109,13 @@ export class ChutesService {
     }
   }
 
-  protected async proxyFetch(targetUrl: string, body: unknown, call: ModelCallInfo, signal?: AbortSignal): Promise<Response> {
+  protected async proxyFetch(targetUrl: string, body: unknown, call: ModelCallInfo, signal?: AbortSignal, charge?: MessageCharge): Promise<Response> {
     const headers = { 'Content-Type': 'application/json', ...(await authHeaders()) };
     return this.loggedCall(call, () =>
       this.fetchWithRetry(PROXY_URL, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ targetUrl, body, userKey: this.userKey }),
+        body: JSON.stringify({ targetUrl, body, userKey: this.userKey, chargeId: charge?.id }),
         signal,
       })
     );
@@ -135,40 +137,27 @@ export class ChutesService {
     return '';
   }
 
-  // Helper for exponential backoff retry logic
+  // Helper for exponential backoff retry logic. Only an answer that says the call failed is
+  // retried, because the server refunded it. After a lost connection the call may still have
+  // gone through, and sending it again would charge twice.
   protected async fetchWithRetry(url: string, options: RequestInit, retries = 3, initialDelay = 1000): Promise<Response> {
-    try {
-      const response = await fetch(url, options);
+    const response = await fetch(url, options);
 
-      // X-Proxy-Error: 1 means our own /api proxy already answered (auth, rate
-      // limit, upstream 4xx). Retrying re-sends the identical request, so a
-      // free-tier 429 or a rejected key used to burn 3 retries for nothing.
-      if (response.headers.get('X-Proxy-Error') === '1') {
-        return response;
-      }
-
-      // Retry on 429 (Too Many Requests) or 5xx (Server Errors)
-      if (!response.ok && (response.status === 429 || response.status >= 500)) {
-        if (retries > 0) {
-          const delay = initialDelay * Math.pow(2, 3 - retries); // 1s, 2s, 4s
-          await new Promise(resolve => setTimeout(resolve, delay));
-          return this.fetchWithRetry(url, options, retries - 1, initialDelay);
-        }
-      }
-
+    // X-Proxy-Error: 1 means our own /api proxy already answered (auth, rate
+    // limit, upstream 4xx). Retrying re-sends the identical request, so a
+    // free-tier 429 or a rejected key used to burn 3 retries for nothing.
+    if (response.headers.get('X-Proxy-Error') === '1') {
       return response;
-    } catch (error) {
-      // AbortError should not be retried
-      if ((error as Error).name === 'AbortError') {
-        throw error;
-      }
-      if (retries > 0) {
-        const delay = initialDelay * Math.pow(2, 3 - retries);
-        await new Promise(resolve => setTimeout(resolve, delay));
-        return this.fetchWithRetry(url, options, retries - 1, initialDelay);
-      }
-      throw error;
     }
+
+    // Retry on 429 (Too Many Requests) or 5xx (Server Errors)
+    if (!response.ok && (response.status === 429 || response.status >= 500) && retries > 0) {
+      const delay = initialDelay * Math.pow(2, 3 - retries); // 1s, 2s, 4s
+      await new Promise(resolve => setTimeout(resolve, delay));
+      return this.fetchWithRetry(url, options, retries - 1, initialDelay);
+    }
+
+    return response;
   }
 
   public cleanTextForTTS(text: string): string {
@@ -284,7 +273,7 @@ export class ChutesService {
     onToolResult?: (payload: { tool: string; result: Record<string, unknown> }) => void,
     onStatusChange?: (status: string | null) => void,
     signal?: AbortSignal,
-    opts?: { cacheEligible?: boolean; logMode?: ModelCallMode }
+    opts?: { cacheEligible?: boolean; logMode?: ModelCallMode; charge?: MessageCharge }
   ): AsyncGenerator<{ type: 'thinking' | 'content' | 'sources' | 'tool_result' | 'done'; text?: string; sources?: SearchSource[]; tool?: string; result?: Record<string, unknown> }, void, unknown> {
     const logMode: ModelCallMode = opts?.logMode ?? 'chat';
     const cacheParams = {
@@ -315,7 +304,7 @@ export class ChutesService {
 
     let fullText = '';
     let sawDone = false;
-    for await (const chunk of this.streamChatCore(messages, systemPrompt, model, searchConfig, toolRuntime, onToolResult, onStatusChange, signal, logMode)) {
+    for await (const chunk of this.streamChatCore(messages, systemPrompt, model, searchConfig, toolRuntime, onToolResult, onStatusChange, signal, logMode, opts?.charge)) {
       if (chunk.type === 'content' && chunk.text) fullText += chunk.text;
       if (chunk.type === 'done') sawDone = true;
       yield chunk;
@@ -342,7 +331,8 @@ export class ChutesService {
     onToolResult?: (payload: { tool: string; result: Record<string, unknown> }) => void,
     onStatusChange?: (status: string | null) => void,
     signal?: AbortSignal,
-    logMode: ModelCallMode = 'chat'
+    logMode: ModelCallMode = 'chat',
+    charge: MessageCharge = {}
   ): AsyncGenerator<{ type: 'thinking' | 'content' | 'sources' | 'tool_result' | 'done'; text?: string; sources?: SearchSource[]; tool?: string; result?: Record<string, unknown> }, void, unknown> {
 
     // Capabilities of the TARGET model decide tools and what media may pass.
@@ -425,7 +415,7 @@ export class ChutesService {
             braveApiKey: searchConfig.provider === 'brave' ? searchConfig.apiKey : undefined,
             preferredProvider: searchConfig.provider,
           });
-          const context = await searchAgent.search(query);
+          const context = await searchAgent.search(query, charge);
           if (context.synthesizedContext) {
             callSystemPrompt += `\n\nLIVE WEB SEARCH RESULTS (fetched just now; cite them plainly):\n${context.synthesizedContext}`;
           }
@@ -467,7 +457,8 @@ export class ChutesService {
       body.tools = toolsPayload;
     }
 
-    const response = await this.proxyFetch(BASE_LLM_URL, body, { mode: logMode, model, prompt: this.describePrompt(messages) }, signal);
+    const response = await this.proxyFetch(BASE_LLM_URL, body, { mode: logMode, model, prompt: this.describePrompt(messages) }, signal, charge);
+    charge.id = response.headers.get('X-Charge-Id') ?? charge.id;
 
     if (!response.ok) {
       try {
@@ -498,17 +489,17 @@ export class ChutesService {
 
         for (const line of lines) {
           if (line.trim() === '') continue;
-          if (line.trim() === 'data: [DONE]') {
+          if (/^data: *\[DONE\]$/.test(line.trim())) {
             if (!sawDone) {
               sawDone = true;
               yield { type: 'done' };
             }
             break;
           }
-          if (line.startsWith('data: ')) {
+          if (line.startsWith('data:')) {
             let data: StreamChunk;
             try {
-              data = JSON.parse(line.slice(6)) as StreamChunk;
+              data = JSON.parse(line.slice(5)) as StreamChunk;
             } catch {
               // Keep-alive noise / partial line: skip it, never abort the stream.
               continue;
@@ -601,7 +592,7 @@ export class ChutesService {
                     });
 
                     if (onStatusChange) onStatusChange(`🔍 Searching: "${String(args.query || '').slice(0, 30)}${String(args.query || '').length > 30 ? '...' : ''}"`);
-                    const searchContext = await searchAgent.search(args.query);
+                    const searchContext = await searchAgent.search(args.query, charge);
 
                     if (onStatusChange) {
                       onStatusChange(SearchAgent.getStatusMessage(searchContext));
@@ -666,7 +657,7 @@ export class ChutesService {
 
                 if (onStatusChange) onStatusChange(null);
 
-                yield* this.streamChat(newMessages, systemPrompt, model, searchConfig, toolRuntime, onToolResult, onStatusChange, signal, { cacheEligible: false, logMode });
+                yield* this.streamChat(newMessages, systemPrompt, model, searchConfig, toolRuntime, onToolResult, onStatusChange, signal, { cacheEligible: false, logMode, charge });
                 return;
               }
 
@@ -781,17 +772,6 @@ export class ChutesService {
         height,
         seed: null,
         num_inference_steps: 25
-      };
-    } else if (!request.modelId && request.modelUrl) {
-      // Custom Model Fallback "Smart Payload"
-      body = {
-        prompt: request.prompt,
-        model: "custom",
-        width,
-        height,
-        guidance_scale: 7.5,
-        num_inference_steps: 40,
-        negative_prompt: "blur, low quality"
       };
     }
 

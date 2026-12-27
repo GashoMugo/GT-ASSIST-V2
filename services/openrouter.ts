@@ -17,6 +17,7 @@ import { authHeaders } from './authToken';
 import { getOpenRouterKey } from './openrouterKey';
 import { registerModelCaps, registerOpenRouterModelIds } from './modelCaps';
 import type { ModelCallMode } from './modelCallLog';
+import type { MessageCharge } from './apiErrors';
 
 const PROXY_URL = '/api/openrouter';
 const MODELS_TTL_MS = 60 * 60 * 1000;
@@ -115,14 +116,14 @@ export class OpenRouterService extends ChutesService {
     this.byoKey = (key || '').trim();
   }
 
-  protected async proxyFetch(_targetUrl: string, body: unknown, call: ModelCallInfo, signal?: AbortSignal): Promise<Response> {
+  protected async proxyFetch(_targetUrl: string, body: unknown, call: ModelCallInfo, signal?: AbortSignal, charge?: MessageCharge): Promise<Response> {
     const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(await authHeaders()) };
     if (this.byoKey) headers['X-OpenRouter-Key'] = this.byoKey;
     return this.loggedCall(call, () =>
       this.fetchWithRetry(PROXY_URL, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ body }),
+        body: JSON.stringify({ body, chargeId: charge?.id }),
         signal,
       })
     );

@@ -67,7 +67,8 @@ including message edits, retries and full branch history — generated media, th
 base, and the per-user credit ledger. Any device resumes exactly where the last one stopped.
 
 **Credits and payments** — every action is priced in credits (`services/creditCosts.ts`): a
-free daily allowance plus paid packs and subscriptions via Paystack in KES. A purchase lands
+free daily allowance plus paid packs and subscriptions via Paystack in KES. The `api/` routes charge
+before each provider call and refund it if it fails; the browser never changes a balance. A purchase lands
 in the ledger only after Paystack confirms it server-side (webhook) — spending always has a
 human confirming the checkout.
 

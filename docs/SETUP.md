@@ -37,6 +37,8 @@ CHUTES_API_KEY=your_chutes_secret   # required for AI features (legacy VITE_CHUT
 OPENROUTER_API_KEY=sk-or-v1-...     # optional: powers the OpenRouter "Free models" chat mode (free text models only, shared daily limit). Users can instead paste their own key in Settings.
 TAVILY_API_KEY=tvly-...             # optional platform web search (legacy VITE_TAVILY_API_KEY fallback)
 BRAVE_API_KEY=...                   # optional platform web search (legacy VITE_BRAVE_API_KEY fallback)
+SUPABASE_SERVICE_ROLE_KEY=...       # required: the api/ routes charge and refund credits with it. Without it every AI call on the platform keys answers 503
+SUPABASE_URL=https://abc.supabase.co # optional: defaults to VITE_APP_SUPABASE_URL or VITE_SUPABASE_URL
 ```
 
 > **Local dev:** plain `npm run dev` (Vite) does not serve the `api/` routes, so AI/search calls will 404 locally. Use `vercel dev`, or push a branch and test on the Vercel preview. `npm run build` fails if any key shape lands in `dist/` (secret scan); `npm run test:api` verifies the proxy contract.
@@ -92,6 +94,10 @@ If you see `JWT expired` in Supabase responses:
 1. Run the schema in `database/migrations/`.
    - `enable_rls_and_secure_functions.sql` (Clerk JWT-backed RLS + safe RPC)
    - `paystack_event_ledger.sql` (webhook idempotency ledger)
+   - `supabase/migrations/server_side_payment_validation.sql` (run before deploying `paystack-webhook`; run it again if you re-run an earlier file)
+   - `supabase/migrations/server_side_credits.sql` (run after it, before deploying the app)
+   - `supabase/migrations/server_only_credit_changes.sql` (run last, once the app that charges on the server is live)
+   - After re-running any file, run the ones below it again, in this order.
 2. Configure **Storage Buckets**: `chat-audio` and `media-assets`.
 3. Set **RLS Policies** to allow Clerk-authenticated uploads.
 

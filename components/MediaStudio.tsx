@@ -3,7 +3,7 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { Image, Film, Loader2, Wand2, Upload, AlertCircle, Play, Scissors, ArrowRight, Video, XCircle, Camera, X, Check, Grid, Filter, Type, FileImage, Trash2, Layers } from 'lucide-react';
 import { Button, Input, Textarea, Select, Label } from './UI';
 import { AVAILABLE_VIDEO_MODELS, AppSettings, MediaItem, ImageAspectRatio, Ltx25AdvancedSettings } from '../types';
-import { getCreditCost } from '../services/creditCosts';
+import { isInsufficientCredits } from '../services/apiErrors';
 import { useCredits } from '../context/CreditContext';
 import { useServices } from '../context/ServicesContext';
 import { VideoAnimatorPanel } from './media/VideoAnimatorPanel';
@@ -59,7 +59,6 @@ const MediaStudio: React.FC<MediaStudioProps> = ({ settings, isAuthenticated, on
     // Image Gen State
     const [imagePrompt, setImagePrompt] = useState('');
     const [selectedImageModel, setSelectedImageModel] = useState('qwen-image-2.5-12b');
-    const [customImageModelUrl, setCustomImageModelUrl] = useState('');
     const [imageAspectRatio, setImageAspectRatio] = useState<ImageAspectRatio>('1:1');
     const [generatedImageUrl, setGeneratedImageUrl] = useState<string | null>(null);
     const [generatedImageItem, setGeneratedImageItem] = useState<MediaItem | null>(null);
@@ -163,38 +162,11 @@ const MediaStudio: React.FC<MediaStudioProps> = ({ settings, isAuthenticated, on
         setActiveTab('gallery');
     }, [addToHistory]);
 
-    // Media operations use specific costs
-    const getMediaCost = (type: 'image' | 'edit' | 'video', model?: string) => {
-        return getCreditCost(type, model || '');
-    };
-
-    const checkCredits = async (type: 'image' | 'edit' | 'video', requireAuth: boolean = true): Promise<boolean> => {
-        if (!isAuthenticated) {
-            onRequestAuth();
-            return false;
-        }
-        return true;
-    };
-
-    // Deduct credits function - STRICT Supabase usage
-    const deductCredits = async (type: 'image' | 'edit' | 'video', modelOverride?: string): Promise<boolean> => {
-        const model = modelOverride || (type === 'image' ? selectedImageModel : type === 'video' ? selectedVideoModel : 'qwen-image-edit');
-        const cost = getMediaCost(type, model);
-
-        if (userId) {
-            try {
-                const sessionId = localStorage.getItem('chutes_current_session_id') || localStorage.getItem('chutes_session_id') || '';
-                await supabaseService.useCredits(userId, cost, type, model, sessionId);
-                refetch();
-                return true;
-            } catch (error) {
-                console.error('Credit deduction failed:', error);
-                return false;
-            }
-        }
-        onRequestAuth();
-        return false;
-    };
+    // Credits are charged and refunded by the server, inside each generation request.
+    const requireSignIn = useCallback((): boolean => {
+        if (!userId) onRequestAuth();
+        return Boolean(userId);
+    }, [userId, onRequestAuth]);
 
     // Handle Video Mode Switching
     useEffect(() => {
@@ -284,13 +256,18 @@ const MediaStudio: React.FC<MediaStudioProps> = ({ settings, isAuthenticated, on
     };
 
     const handleEnhancePrompt = async (currentPrompt: string, setter: (val: string) => void, options?: { hasImage?: boolean }) => {
+        const type = activeTab as GenType;
         setIsEnhancing(true);
+        updateGenStatus(type, { error: null });
         try {
             const enhanced = await chutesService.enhancePrompt(currentPrompt, options);
             if (enhanced) setter(enhanced);
         } catch (e) {
             console.error("Failed to enhance", e);
+            updateGenStatus(type, { error: (e instanceof Error && e.message) || 'Could not enhance the prompt' });
+            if (isInsufficientCredits(e)) alert('Insufficient credits. Please add more credits to continue.');
         } finally {
+            refetch();
             setIsEnhancing(false);
         }
     };
@@ -315,14 +292,14 @@ const MediaStudio: React.FC<MediaStudioProps> = ({ settings, isAuthenticated, on
         supabaseService,
         userId,
         addToHistory,
-        deductCredits,
+        requireSignIn,
+        refetchCredits: refetch,
         startGeneration,
         updateGenStatus,
         convertUrlToBase64,
         extractFrameFromVideo,
         imagePrompt,
         selectedImageModel,
-        customImageModelUrl,
         imageAspectRatio,
         setGeneratedImageUrl,
         setGeneratedImageItem,
@@ -468,8 +445,6 @@ const MediaStudio: React.FC<MediaStudioProps> = ({ settings, isAuthenticated, on
                                 <MediaImageControls
                                     selectedImageModel={selectedImageModel}
                                     setSelectedImageModel={setSelectedImageModel}
-                                    customImageModelUrl={customImageModelUrl}
-                                    setCustomImageModelUrl={setCustomImageModelUrl}
                                     imageAspectRatio={imageAspectRatio}
                                     setImageAspectRatio={setImageAspectRatio}
                                     imagePrompt={imagePrompt}
