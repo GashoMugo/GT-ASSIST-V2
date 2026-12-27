@@ -61,8 +61,13 @@ export interface FileAttachment {
   mimeType: string;
 }
 
-/** Chat provider dimension: Chutes, OpenRouter free, OpenRouter BYO key. */
-export type ChatProvider = 'chutes' | 'openrouter-free' | 'openrouter-byok';
+/** Chat provider dimension: Chutes, OpenRouter free, or the person's own OpenRouter or Ollama key. */
+export type ChatProvider = 'chutes' | 'openrouter-free' | 'openrouter-byok' | 'ollama-byok';
+
+export const DEFAULT_OLLAMA_MODEL = 'gemma4:31b';
+
+export const isOpenRouterProvider = (provider: ChatProvider): boolean =>
+  provider === 'openrouter-free' || provider === 'openrouter-byok';
 
 /**
  * Owner decision 2026-11-27: OpenRouter Free is the default for every user,
@@ -86,6 +91,7 @@ export interface AppSettings {
   welcomeView?: 'chat' | 'media';
   provider?: ChatProvider;
   openrouterModel?: string;
+  ollamaModel?: string;
 }
 
 export const BASE_SYSTEM_CONTEXT = `You are a helpful, direct, and truthful assistant.

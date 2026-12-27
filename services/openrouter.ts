@@ -16,6 +16,7 @@ import { ChutesService } from './chutes';
 import { authHeaders } from './authToken';
 import { getOpenRouterKey } from './openrouterKey';
 import { registerModelCaps, registerOpenRouterModelIds } from './modelCaps';
+import { FREE_FALLBACK_MODELS } from './chatFallback';
 import type { ModelCallMode } from './modelCallLog';
 
 const PROXY_URL = '/api/openrouter';
@@ -83,9 +84,9 @@ export const testOpenRouterKey = async (key: string): Promise<{ valid: boolean; 
   } catch {
     return { valid: false, message: 'Could not reach the server' };
   }
-  if (!data.valid) return { valid: false, message: data.error || 'Key rejected' };
-  const remaining = typeof data.limit_remaining === 'number' ? ` — ${data.limit_remaining} credits remaining` : '';
-  return { valid: true, message: `Valid${remaining}` };
+  if (!data.valid) return { valid: false, message: data.error === 'Key rejected' ? 'OpenRouter refused this key. Copy it again and retry.' : 'The key could not be checked just now. Please try again.' };
+  const remaining = typeof data.limit_remaining === 'number' ? ` Credit left on it: ${data.limit_remaining}.` : '';
+  return { valid: true, message: `The key works.${remaining}` };
 };
 
 /**
@@ -96,12 +97,20 @@ export const testOpenRouterKey = async (key: string): Promise<{ valid: boolean; 
 export const describeOpenRouterError = (error: unknown, hasUserKey = false): string => {
   const raw = error instanceof Error ? error.message : String(error);
   const status = /LLM Error: (\d{3})/.exec(raw)?.[1];
-  if (status === '429') return 'Free daily limit reached — add your own OpenRouter key in Settings or try later';
+  if (status === '429') {
+    return hasUserKey
+      ? 'OpenRouter says your key has reached its free limit. Please try again later.'
+      : 'Free daily limit reached — add your own OpenRouter key in Settings or try later';
+  }
   if (status === '401' || status === '403') {
-    return hasUserKey ? 'Key rejected — check your OpenRouter key in Settings' : 'Sign in to start chatting — it\'s free';
+    return hasUserKey ? 'Your key was refused. Please check your OpenRouter key in Settings.' : 'Sign in to start chatting — it\'s free';
   }
   if (status === '503') return 'OpenRouter free mode is not configured yet — add your own OpenRouter key in Settings or try later';
-  return raw;
+  if (status === '404' && hasUserKey) {
+    return 'No free model would answer for your account. Allow free models at openrouter.ai/settings/privacy, then try again.';
+  }
+  if (status === '400' || status === '413') return 'That message could not be sent. Try a shorter one or start a new chat.';
+  return 'The free models did not answer just now. Please try again in a moment.';
 };
 
 export class OpenRouterService extends ChutesService {
@@ -113,6 +122,10 @@ export class OpenRouterService extends ChutesService {
     // The platform key never exists on the client; the proxy owns it.
     super('internal');
     this.byoKey = (key || '').trim();
+  }
+
+  protected override get ownKeyOnly(): boolean {
+    return Boolean(this.byoKey);
   }
 
   protected async proxyFetch(_targetUrl: string, body: unknown, call: ModelCallInfo, signal?: AbortSignal): Promise<Response> {
@@ -144,4 +157,20 @@ export const resolveOpenRouterModel = async (
   const current = settings.openrouterModel;
   if (current && models.some((m) => m.id === current)) return { model: current, stale: false };
   return { model: models[0].id, stale: Boolean(current) };
+};
+
+/** The chosen model, then the fallbacks that are listed and can read what is attached. */
+export const freeModelChain = async (
+  settings: AppSettings,
+  model: string,
+  media?: 'vision' | 'audio' | 'video'
+): Promise<string[]> => {
+  const models = await fetchOpenRouterModels(settings.provider === 'openrouter-byok' ? getOpenRouterKey() : '');
+  const usable = (id: string) => {
+    const found = models.find((m) => m.id === id);
+    if (!found) return false;
+    const input = media === 'vision' ? 'image' : media;
+    return !input || (found.inputModalities ?? []).includes(input);
+  };
+  return [model, ...FREE_FALLBACK_MODELS.filter((id) => id !== model && usable(id))];
 };

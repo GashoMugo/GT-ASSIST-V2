@@ -81,6 +81,14 @@ billable. A model that reports a non-zero cost is denylisted in-process. Media, 
 With no server key set, free mode answers 503 and the UI asks for your own key; OpenRouter's 429 shows the
 daily-limit hint.
 
+*Ollama, my own key* sends chat to Ollama cloud on your own account (kept in this browser only, sent as
+`X-Ollama-Key`, forwarded only to ollama.com). Ollama cloud has no free models, so the account needs a little
+credit. On OpenRouter, if a model fails before any text shows, the app tries
+`nvidia/nemotron-3.5-super-vl:free` and then `nvidia/nemotron-3.5-lightning:free` with the same key.
+Free services may keep what is typed, so do not type private details.
+Own keys are saved per signed-in person. While a chat runs on an own AI key, web search, voice and saved
+documents run only with the person's own key for them; otherwise they are off.
+
 **Security model:**
 
 - Provider keys live only in server-side env (`CHUTES_API_KEY`, `OPENROUTER_API_KEY`); nothing secret ships in the

@@ -1,8 +1,10 @@
 import React from 'react';
 import { X } from 'lucide-react';
-import { AppSettings, AVAILABLE_MODELS, BRAND_STUDIO_MODEL_ID, BRAND_VISION_MODEL_IDS, ChatProvider, DEFAULT_CHAT_PROVIDER, getModelShortName } from '../types';
+import { AppSettings, AVAILABLE_MODELS, BRAND_STUDIO_MODEL_ID, BRAND_VISION_MODEL_IDS, ChatProvider, DEFAULT_CHAT_PROVIDER, DEFAULT_OLLAMA_MODEL, isOpenRouterProvider, getModelShortName } from '../types';
 import { fetchOpenRouterModels, type OpenRouterModel } from '../services/openrouter';
 import { getOpenRouterKey } from '../services/openrouterKey';
+import { fetchOllamaModels } from '../services/ollama';
+import { getOllamaKey } from '../services/ollamaKey';
 import { Button } from './UI';
 
 type ChatMode = 'chat' | 'brand';
@@ -42,9 +44,20 @@ export const LogoModelPicker: React.FC<LogoModelPickerProps> = ({
   const provider = chatMode === 'brand' ? 'chutes' : (settings.provider ?? DEFAULT_CHAT_PROVIDER);
   const [orModels, setOrModels] = React.useState<OpenRouterModel[] | null>(null);
   const [orError, setOrError] = React.useState<string | null>(null);
+  const [ollamaModels, setOllamaModels] = React.useState<string[]>([]);
 
   React.useEffect(() => {
-    if (!isOpen || provider === 'chutes' || !isAuthenticated) return;
+    if (!isOpen || provider !== 'ollama-byok' || !isAuthenticated) return;
+    let cancelled = false;
+    setOrError(null);
+    fetchOllamaModels()
+      .then((models) => { if (!cancelled) setOllamaModels(models); })
+      .catch((err: Error) => { if (!cancelled) setOrError(err.message); });
+    return () => { cancelled = true; };
+  }, [isOpen, provider, isAuthenticated]);
+
+  React.useEffect(() => {
+    if (!isOpen || !isOpenRouterProvider(provider) || !isAuthenticated) return;
     let cancelled = false;
     setOrError(null);
     fetchOpenRouterModels(provider === 'openrouter-byok' ? getOpenRouterKey() : '')
@@ -78,13 +91,16 @@ export const LogoModelPicker: React.FC<LogoModelPickerProps> = ({
 
   if (!isOpen) return null;
 
-  const usesOpenRouter = provider !== 'chutes';
+  const usesOpenRouter = isOpenRouterProvider(provider);
+  const usesOllama = provider === 'ollama-byok';
   const brandModelId = settings.brandModel || BRAND_STUDIO_MODEL_ID;
   const activeModelId = chatMode === 'brand'
     ? brandModelId
     : usesOpenRouter
       ? (settings.openrouterModel || '')
-      : settings.model;
+      : usesOllama
+        ? (settings.ollamaModel || DEFAULT_OLLAMA_MODEL)
+        : settings.model;
 
   const brandModels = BRAND_VISION_MODEL_IDS.map((id) => AVAILABLE_MODELS.find((m) => m.id === id)).filter(Boolean) as Array<
     (typeof AVAILABLE_MODELS)[number]
@@ -92,13 +108,16 @@ export const LogoModelPicker: React.FC<LogoModelPickerProps> = ({
 
   type PickerModel = { id: string; shortName: string; badge?: string; vision?: boolean };
   const hasKey = Boolean(getOpenRouterKey());
+  const hasOllamaKey = Boolean(getOllamaKey());
   // Both modes get the server's allowlist, so every row is Free or Stealth.
   const hasStealth = usesOpenRouter && (orModels ?? []).some((m) => m.stealth);
   const listModels: PickerModel[] = !isAuthenticated
     ? []
     : chatMode === 'brand'
       ? brandModels.map((m) => ({ id: m.id, shortName: m.shortName, vision: true }))
-      : usesOpenRouter
+      : usesOllama
+        ? ollamaModels.map((id) => ({ id, shortName: id }))
+        : usesOpenRouter
         ? (orModels ?? []).map((m) => ({
           id: m.id,
           shortName: m.name || m.id,
@@ -118,7 +137,8 @@ export const LogoModelPicker: React.FC<LogoModelPickerProps> = ({
   const providerOptions: Array<{ id: ChatProvider; label: string }> = [
     { id: 'chutes', label: 'GashoTech Chutes' },
     { id: 'openrouter-free', label: 'OpenRouter Free' },
-    ...(hasKey ? [{ id: 'openrouter-byok' as const, label: 'OpenRouter — my key' }] : []),
+    ...(hasKey ? [{ id: 'openrouter-byok' as const, label: 'OpenRouter, my own key' }] : []),
+    ...(hasOllamaKey ? [{ id: 'ollama-byok' as const, label: 'Ollama, my own key' }] : []),
   ];
   const providerPanel = chatMode === 'brand' ? null : (
     <div className="px-3 pb-2">
@@ -143,13 +163,13 @@ export const LogoModelPicker: React.FC<LogoModelPickerProps> = ({
             </button>
           );
         })}
-        {!hasKey && (
+        {(!hasKey || !hasOllamaKey) && (
           <button
             type="button"
             onClick={() => { onClose(); window.dispatchEvent(new CustomEvent('open-account-settings')); }}
             className="w-full text-left px-3 py-1.5 rounded-xl text-[11px] font-bold text-primary hover:bg-primary/5"
           >
-            Add your key in Settings
+            Add your own key in Settings
           </button>
         )}
       </div>
@@ -168,7 +188,7 @@ export const LogoModelPicker: React.FC<LogoModelPickerProps> = ({
     : getModelShortName(activeModelId);
   const headerSubtitle = !isAuthenticated
     ? 'Sign in to see models'
-    : usesOpenRouter && listModels.length === 0
+    : (usesOpenRouter || usesOllama) && listModels.length === 0
       ? (orError || 'Loading models…')
       : (activeShortName || activeModelId || 'Select a model');
 
@@ -178,7 +198,7 @@ export const LogoModelPicker: React.FC<LogoModelPickerProps> = ({
       onClose();
       return;
     }
-    onUpdateSettings(usesOpenRouter ? { openrouterModel: modelId } : { model: modelId });
+    onUpdateSettings(usesOpenRouter ? { openrouterModel: modelId } : usesOllama ? { ollamaModel: modelId } : { model: modelId });
     onClose();
   };
 

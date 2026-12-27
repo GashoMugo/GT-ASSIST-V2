@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Cpu, Database, FileText, Globe, Lock, Mic, Plus, Send, Square, X } from 'lucide-react';
 import * as Tooltip from '@radix-ui/react-tooltip';
-import { AppSettings, BRAND_STUDIO_MODEL_ID, DEFAULT_CHAT_PROVIDER, FileAttachment } from '../../types';
+import { AppSettings, BRAND_STUDIO_MODEL_ID, DEFAULT_CHAT_PROVIDER, DEFAULT_OLLAMA_MODEL, isOpenRouterProvider, FileAttachment } from '../../types';
 import { getModelCaps, firstVisionModel } from '../../services/modelCaps';
 import { fetchOpenRouterModels } from '../../services/openrouter';
 import { Button } from '../UI';
@@ -26,6 +26,8 @@ type ChatComposerProps = {
   isSearchEnabled: boolean;
   onToggleSearch: () => void;
   isKnowledgeEnabled: boolean;
+  helpersOff: boolean;
+  ownKeyNotice: string | null;
   onToggleKnowledge: () => void;
   onOpenKnowledgeModal: () => void;
   isHoverPointer: boolean;
@@ -60,6 +62,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   isSearchEnabled,
   onToggleSearch,
   isKnowledgeEnabled,
+  helpersOff,
+  ownKeyNotice,
   onToggleKnowledge,
   onOpenKnowledgeModal,
   isHoverPointer,
@@ -82,20 +86,22 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
 }) => {
   const brandChatModelId = settings.brandModel || BRAND_STUDIO_MODEL_ID;
   const provider = chatMode === 'brand' ? 'chutes' : (settings.provider ?? DEFAULT_CHAT_PROVIDER);
-  // A BYO OpenRouter key is the user's own account — it never needs app credits.
+  // A person's own key is their own account — it never needs app credits.
   // "BYO" requires a saved key: otherwise the send uses the server key.
-  const byoActive = provider === 'openrouter-byok' && Boolean(getOpenRouterKey());
+  const byoActive = provider === 'ollama-byok' || (provider === 'openrouter-byok' && Boolean(getOpenRouterKey()));
   const chargesCredits = !byoActive;
   const modelToCharge = chatMode === 'brand'
     ? brandChatModelId
     : provider === 'chutes'
       ? settings.model
-      : (settings.openrouterModel || 'openrouter_free');
+      : provider === 'ollama-byok'
+        ? (settings.ollamaModel || DEFAULT_OLLAMA_MODEL)
+        : (settings.openrouterModel || 'openrouter_free');
   // H2: gating uses the RESOLVED provider + model, not the Chutes setting.
   const [caps, setCaps] = useState(() => getModelCaps(provider, modelToCharge));
   useEffect(() => {
     setCaps(getModelCaps(provider, modelToCharge));
-    if (provider === 'chutes' || !isAuthenticated) return;
+    if (!isOpenRouterProvider(provider) || !isAuthenticated) return;
     // Load the OpenRouter list once so modality caps exist before the picker opens.
     let cancelled = false;
     fetchOpenRouterModels(provider === 'openrouter-byok' ? getOpenRouterKey() : '')
@@ -155,16 +161,18 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             <span className="text-xs sm:text-sm font-medium text-amber-800 dark:text-amber-200">
               This model can't see images — switch to a vision model to send it.
             </span>
-            <Button
-              size="sm"
-              onClick={() => {
-                const target = firstVisionModel(provider);
-                if (!target) return;
-                onUpdateSettings?.(provider === 'chutes' ? { model: target } : { openrouterModel: target });
-              }}
-            >
-              Switch to a vision model
-            </Button>
+            {firstVisionModel(provider) && (
+              <Button
+                size="sm"
+                onClick={() => {
+                  const target = firstVisionModel(provider);
+                  if (!target) return;
+                  onUpdateSettings?.(provider === 'chutes' ? { model: target } : { openrouterModel: target });
+                }}
+              >
+                Switch to a vision model
+              </Button>
+            )}
           </div>
         )}
 
@@ -214,6 +222,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
               userId={userId}
               subscriptionTier={subscriptionTier}
               isKnowledgeEnabled={isKnowledgeEnabled}
+              helpersOff={helpersOff}
+              ownKeyNotice={ownKeyNotice}
               onToggleKnowledge={onToggleKnowledge}
               onOpenKnowledgeModal={onOpenKnowledgeModal}
               chatMode={chatMode}
@@ -408,9 +418,9 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
               variant={isRecording ? "destructive" : "ghost"}
               size="icon"
               onClick={() => isAuthenticated ? onVoiceInput() : onRequestAuth()}
-              disabled={!isAuthenticated}
+              disabled={!isAuthenticated || (helpersOff && !isRecording)}
               className={`rounded-full h-8 w-8 sm:h-9 sm:w-9 transition-all ${isRecording ? 'animate-pulse' : 'text-gray-500 hover:text-primary disabled:opacity-50'}`}
-              title={isAuthenticated ? "Voice Input" : "Sign in to use voice input"}
+              title={!isAuthenticated ? 'Sign in to use voice input' : helpersOff ? 'Voice is off on your own AI key' : 'Voice Input'}
             >
               {isRecording ? <Square className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-current" /> : <Mic className="w-4 h-4 sm:w-5 sm:h-5" />}
             </Button>

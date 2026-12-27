@@ -16,6 +16,7 @@ type MessageRowProps = {
   formatTime: (seconds: number) => string;
   onSeek: (e: React.ChangeEvent<HTMLInputElement>) => void;
   onReplay: (msg: Message) => void;
+  voiceOff: boolean;
   onRetry: (idx: number, msg: Message) => void;
   onBranch: (idx: number) => void;
   onEdit: (msg: Message, idx: number) => void;
@@ -38,6 +39,7 @@ export const MessageRow: React.FC<MessageRowProps> = ({
   formatTime,
   onSeek,
   onReplay,
+  voiceOff,
   onRetry,
   onBranch,
   onEdit,
@@ -202,7 +204,7 @@ export const MessageRow: React.FC<MessageRowProps> = ({
                   {copiedId === (msg.id || idx.toString()) ? <Check className="w-3.5 h-3.5 text-green-500" /> : <Copy className="w-3.5 h-3.5" />}
                 </button>
 
-                {msg.role === 'assistant' && (
+                {msg.role === 'assistant' && (!voiceOff || msg.audio_url || msg.audioUrl) && (
                   <button
                     onClick={() => onReplay(msg)}
                     className={`p-2 rounded-full transition-all ${generatingAudioId === msg.id ? 'text-primary' : 'text-gray-400 hover:text-primary hover:bg-white/60 dark:hover:bg-white/10'}`}

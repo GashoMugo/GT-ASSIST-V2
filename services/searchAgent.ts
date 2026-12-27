@@ -46,6 +46,8 @@ export interface SearchAgentConfig {
     braveApiKey?: string;
     preferredProvider: 'tavily' | 'brave';
     maxResults?: number;
+    /** Call /api/search only with a key the person supplied. */
+    ownKeyOnly?: boolean;
 }
 
 // =============================================================================
@@ -271,6 +273,7 @@ export class SearchAgent {
      */
     private async searchTavily(query: string, maxResults: number, strategy: SearchStrategy): Promise<SearchResult[]> {
         const searchDepth = strategy === 'research' ? 'advanced' : 'basic';
+        if (this.config.ownKeyOnly && !this.config.tavilyApiKey?.trim()) throw new Error('No own Tavily key');
 
         const response = await fetch('/api/search', {
             method: 'POST',
@@ -313,6 +316,7 @@ export class SearchAgent {
      * injects the API key so it never reaches the browser)
      */
     private async searchBrave(query: string, maxResults: number): Promise<SearchResult[]> {
+        if (this.config.ownKeyOnly && !this.config.braveApiKey?.trim()) throw new Error('No own Brave key');
         const response = await fetch('/api/search', {
             method: 'POST',
             headers: {

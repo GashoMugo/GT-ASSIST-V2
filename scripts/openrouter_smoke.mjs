@@ -245,8 +245,12 @@ try {
   console.log('PASS BYO mode: header forwarded, max_price guard, 401/429 mapped, no key echo');
 
   // ---- Invalid key header is refused before any upstream call
-  res = await mod.POST(post({ body: { model: 'free/text-model:free', messages: [] } }, { 'x-openrouter-key': 'bad key with spaces' }));
-  assert.equal(res.status, 400);
+  before = calls.filter((c) => c.url.includes('/chat/completions')).length;
+  for (const bad of ['bad key with spaces', 'short', '']) {
+    res = await mod.POST(post({ body: { model: 'free/text-model:free', messages: [] } }, { 'x-openrouter-key': bad }));
+    assert.equal(res.status, 400, 'a malformed key is answered 400');
+  }
+  assert.equal(calls.filter((c) => c.url.includes('/chat/completions')).length, before, 'and nothing is sent on');
 
   // ---- Model list: the same allowlist in both modes
   chatResponse = () => sse('data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n');
@@ -326,10 +330,11 @@ try {
     removeItem: (k) => store.delete(k),
   };
   const keyMod = await import('file://' + join(work, 'openrouterKey.mjs'));
+  keyMod.setKeyOwner('user_test');
   assert.equal(keyMod.getOpenRouterKey(), '', 'empty until set');
   keyMod.setOpenRouterKey('  ' + USER_KEY + '  ');
   assert.equal(keyMod.getOpenRouterKey(), USER_KEY, 'trimmed round-trip');
-  assert.equal(store.get(keyMod.OPENROUTER_KEY_STORAGE), USER_KEY, 'stored in localStorage only');
+  assert.equal(store.get(keyMod.OPENROUTER_KEY_STORAGE + ':user_test'), USER_KEY, 'stored in localStorage only');
   const masked = keyMod.maskOpenRouterKey(USER_KEY);
   assert.equal(masked, 'sk-or-…9999', 'mask keeps prefix + last 4');
   assert.ok(!masked.includes('test-key'), 'mask hides the secret middle');

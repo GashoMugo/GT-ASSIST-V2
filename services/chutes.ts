@@ -72,6 +72,11 @@ export class ChutesService {
     this.key = key;
   }
 
+  /** True when the chat runs on the person's own AI key: nothing of ours is spent then. */
+  protected get ownKeyOnly(): boolean {
+    return false;
+  }
+
   /** BYOK key when the user supplied one; otherwise the proxy injects the platform key. */
   private get userKey(): string | undefined {
     if (!this.key || this.key === 'internal') return undefined;
@@ -348,13 +353,16 @@ export class ChutesService {
     // Capabilities of the TARGET model decide tools and what media may pass.
     const caps = getModelCaps(this.providerId, model);
 
+    // On the person's own AI key, search runs only on their own search key.
+    const searchOn = Boolean(searchConfig?.enabled && searchConfig.provider && (!this.ownKeyOnly || searchConfig.apiKey?.trim()));
+
     // Setup Tools
     const tools: Record<string, unknown>[] = [];
 
     // The web_search tool runs whenever search is enabled: API keys (user BYOK
     // or platform) are resolved server-side by the /api/search proxy.
     // H3: only models that support function calling may be offered tools.
-    if (searchConfig?.enabled && searchConfig.provider && caps.tools) {
+    if (searchOn && caps.tools) {
       tools.push({
         type: "function",
         function: {
@@ -415,7 +423,7 @@ export class ChutesService {
     // H3 fallback: a model without tools still gets live results — searched once
     // here and injected, instead of through a tool call it cannot make.
     let callSystemPrompt = systemPrompt;
-    if (searchConfig?.enabled && searchConfig.provider && !caps.tools) {
+    if (searchOn && !caps.tools) {
       const query = this.describePrompt(messages);
       if (query.trim()) {
         try {
@@ -424,6 +432,7 @@ export class ChutesService {
             tavilyApiKey: searchConfig.provider === 'tavily' ? searchConfig.apiKey : undefined,
             braveApiKey: searchConfig.provider === 'brave' ? searchConfig.apiKey : undefined,
             preferredProvider: searchConfig.provider,
+            ownKeyOnly: this.ownKeyOnly,
           });
           const context = await searchAgent.search(query);
           if (context.synthesizedContext) {
@@ -580,7 +589,7 @@ export class ChutesService {
                   const rawArgs = call.function.arguments || '{}';
 
                   if (toolName === 'web_search') {
-                    if (!searchConfig?.enabled || !searchConfig.provider) {
+                    if (!searchOn) {
                       newMessages.push({
                         role: 'tool',
                         tool_call_id: call.id,
@@ -598,6 +607,7 @@ export class ChutesService {
                       tavilyApiKey: searchConfig.provider === 'tavily' ? searchConfig.apiKey : undefined,
                       braveApiKey: searchConfig.provider === 'brave' ? searchConfig.apiKey : undefined,
                       preferredProvider: searchConfig.provider,
+                      ownKeyOnly: this.ownKeyOnly,
                     });
 
                     if (onStatusChange) onStatusChange(`🔍 Searching: "${String(args.query || '').slice(0, 30)}${String(args.query || '').length > 30 ? '...' : ''}"`);

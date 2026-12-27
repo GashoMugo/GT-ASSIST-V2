@@ -12,6 +12,7 @@ Each subdirectory owns its own domain:
 
 ## Local Contracts
 
+- `OwnKeySettings.tsx` holds the own-key box and the key guide; keep its provider facts (limits, prices, links) current
 - All components are React functional components with TypeScript
 - Components use Tailwind CSS for styling (dark theme, slate/green palette)
 - State: useState/useCallback/useEffect for local state; context for global state

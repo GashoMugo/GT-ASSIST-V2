@@ -55,8 +55,7 @@ const ALLOWED_ORIGINS = new Set([
  * Clerk session check.
  */
 const isProjectPreviewHost = (hostname: string): boolean =>
-  /^gashochat-[a-z0-9-]+-gashotoxics-projects\.vercel\.app$/.test(hostname) ||
-  /^gashochat-git-[a-z0-9-]+\.vercel\.app$/.test(hostname);
+  /^gashochat-[a-z0-9-]+-gashotoxics-projects\.vercel\.app$/.test(hostname);
 
 /** 403 when a browser Origin is present and not ours; null when allowed. */
 const guardOrigin = (request: Request): Response | null => {
